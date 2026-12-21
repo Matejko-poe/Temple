@@ -1,0 +1,564 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using Color = System.Drawing.Color;
+using RectangleF = ExileCore2.Shared.RectangleF;
+using ExileCore2;
+using ExileCore2.PoEMemory;
+using ExileCore2.PoEMemory.Elements;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+namespace Temple;
+
+/// <summary>
+/// Temple: room, road and medallion planner for the Vaal Temple (Atziri's Temple).
+/// </summary>
+public partial class Temple : BaseSettingsPlugin<TempleSettings>
+{
+    private string _plannerBaseKey = ""; private int _medVer;
+    private int _panelIdx = -1;
+    private string _status = "init";
+
+    private SettingsMenu _menu;
+    public override void DrawSettings()
+    {
+        _menu ??= new SettingsMenu(m => LogError(m, 10)) { Accent = new System.Numerics.Vector4(1f, 0.78f, 0.25f, 1f) };
+        _menu.Tab("Prices", DrawPriceTable);
+        _menu.Tab("Planning", DrawGoalHelp);
+        _menu.Tab("Runs", DrawRunStats);
+        _menu.Tab("Logs", DrawLogInfo);
+        _menu.Draw(Settings);
+    }
+
+    public override bool Initialise()
+    {
+        Settings.RefreshPrices.OnPressed += () => _priceForce = true;
+        Settings.StartRun.OnPressed += StartRun;
+        Settings.EndRun.OnPressed += EndRun;
+        LoadRuns();
+        Settings.WeightOverrides ??= new(); TemplePlanner.Overrides = Settings.WeightOverrides; TemplePlanner.OverridesVersion++;
+        return true;
+    }
+
+    // Panel Temple Console: getter IngameUi.TempleConsolePanel ma po patchu zly offset (Address=53),
+    // wiec szukamy dziecka IngameUi z labelem "Temple Console" w Children[2].Children[0].
+    private Element FindPanelElement()
+    {
+        var ui = GameController.IngameState?.IngameUi;
+        if (ui == null) return null;
+
+        if (_panelIdx >= 0 && IsTemplePanel(ui.GetChildAtIndex(_panelIdx)))
+            return ui.GetChildAtIndex(_panelIdx);
+
+        int n = (int)ui.ChildCount;
+        for (int i = 0; i < n; i++)
+        {
+            var ch = ui.GetChildAtIndex(i);
+            if (IsTemplePanel(ch)) { _panelIdx = i; return ch; }
+        }
+        _panelIdx = -1;
+        return null;
+    }
+
+    private static bool IsTemplePanel(Element e)
+    {
+        try
+        {
+            if (e == null || !e.IsVisibleLocal || e.ChildCount < 10) return false;
+            var t = e.GetChildAtIndex(2)?.GetChildAtIndex(0)?.Text;
+            return t != null && t.Contains("Temple Console", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
+    public override void Render()
+    {
+        if (!Settings.Enable) return;
+        var panel = FindPanelElement();
+        AutoRunTick();
+        _status = panel == null ? "Temple Console closed" : $"Temple Console: IngameUi.Children[{_panelIdx}]";
+
+
+
+        TickPrices(); // also with the console closed, so the Prices tab always has data
+        if (panel != null)
+        {
+            BeginOverlay();
+            TickAuto(panel);
+            TickVerify(panel);
+            TickPreflight();
+            if (!_verifyRun) LearnSelection(panel);
+            if (Settings.ShowGuide && !_hideOverlay) DrawGuide(panel);
+            DrawControlWindow(panel);
+        }
+        SessionLogTick(panel);
+    }
+
+    private Dictionary<(int, int), string> _roomIds = new(); private Dictionary<(int, int), int> _tiers = new(); private DateTime _roomsRead = DateTime.MinValue;
+
+    private HashSet<(int, int)> _powered = new();
+    private void ReloadRoomsIfNeeded(Element panel)
+    {
+        if ((DateTime.Now - _roomsRead).TotalMilliseconds < 400) return;
+        _roomsRead = DateTime.Now;
+        try
+        {
+            var dict = panel.AsObject<TempleConsolePanel>().TempleRoomData;
+            var m = new Dictionary<(int, int), string>(); var tierMap = new Dictionary<(int, int), int>();
+            var doors = new Dictionary<(int, int), HashSet<(int, int)>>(); var pw = new HashSet<(int, int)>();
+            if (dict != null) foreach (var kv in dict)
+            {
+                m[(kv.Key.X, kv.Key.Y)] = kv.Value.RoomType?.Id ?? "Nothing"; tierMap[(kv.Key.X, kv.Key.Y)] = (int)kv.Value.Unknown1; if (kv.Value.Unknown3 != 0) pw.Add((kv.Key.X, kv.Key.Y));
+                // Door sides (verified against the game's legal cells, 2026-12-20): Forward=+x, Right=+y, Backward=-x, Left=-y
+                var cs = kv.Value.Connections.ToString(); var dd = new HashSet<(int, int)>();
+                if (cs.Contains("Forward")) dd.Add((1, 0)); if (cs.Contains("Right")) dd.Add((0, 1)); if (cs.Contains("Backward")) dd.Add((-1, 0)); if (cs.Contains("Left")) dd.Add((0, -1));
+                doors[(kv.Key.X, kv.Key.Y)] = dd;
+            }
+            _roomIds = m; _tiers = tierMap; _powered = pw; TemplePlanner.Doors = doors;
+        }
+        catch { }
+    }
+
+    private static void Diamond(RectangleF r, float inset, Color col, int w, ExileCore2.Graphics g)
+    {
+        float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
+        float hw = r.Width / 2 - inset, hh = r.Height / 2 - inset * 0.85f;
+        var L = new Vector2(cx - hw, cy); var T = new Vector2(cx, cy - hh); var R = new Vector2(cx + hw, cy); var B = new Vector2(cx, cy + hh);
+        g.DrawLine(L, T, w, col); g.DrawLine(T, R, w, col); g.DrawLine(R, B, w, col); g.DrawLine(B, L, w, col);
+    }
+
+    private void DrawGuide(Element panel)
+    {
+        ReloadRoomsIfNeeded(panel);
+        bool upkeep = Upkeep;
+        TemplePlanner.Goal = Settings.FarmGoal.Value;
+        if (Settings.UsePlanner && !upkeep) ComputePlanner(panel);
+        if (Settings.ShowRoomRisk) DrawRoomRisk(panel);
+        if (Settings.AutoMode && !upkeep) { DrawAutoPreview(panel); return; }
+        if (Settings.ShowGrid && !Settings.AutoMode) DrawGrid(panel);
+        _autoRouteActive = false;
+        if (upkeep) DrawRisk(panel);
+        else if (RoadWanted) { DrawRoute(panel); DrawRoadRisk(panel); }
+        bool quiet = Settings.AutoMode && _autoRouteActive; // auto mode: finish the road first, nothing else on screen
+        if (Settings.ShowMedallionTarget && !quiet) DrawMedallionTarget(panel);
+        // Atziri Rush: the route is the main task, room plan steps are secondary (shown dim, no pulsing banner)
+        if (Settings.UsePlanner && !upkeep) { if (!quiet) DrawPlanner(panel); return; }
+    }
+
+    // Coordinate grid: "x,y" on every cell; board corners get a larger label
+
+    // ---------- Mode "Rooms & upkeep": mapa ryzyka destabilizacji ----------
+    // Rooms/Paths that can be removed without disconnecting the rest are "removable" (red); bridges are green. Number = tier.
+    private HashSet<(int, int)> _removable = new(); private DateTime _riskTime = DateTime.MinValue;
+
+    private void ComputeRisk()
+    {
+        if ((DateTime.Now - _riskTime).TotalMilliseconds < 600) return;
+        _riskTime = DateTime.Now;
+        var occupied = new HashSet<(int, int)>();
+        (int, int)? entrance = null;
+        foreach (var kv in _roomIds)
+            if (kv.Value != null && kv.Value != "Nothing") { occupied.Add(kv.Key); if (kv.Value == "Entrance") entrance = kv.Key; }
+        var result = new HashSet<(int, int)>();
+        if (entrance != null)
+        {
+            int Reachable((int, int)? skipped)
+            {
+                var seen = new HashSet<(int, int)> { entrance.Value }; var q = new Queue<(int, int)>(); q.Enqueue(entrance.Value);
+                while (q.Count > 0)
+                {
+                    var c = q.Dequeue();
+                    for (int d = 0; d < 4; d++)
+                    {
+                        var n = (c.Item1 + DX[d], c.Item2 + DY[d]);
+                        if (!occupied.Contains(n) || seen.Contains(n) || (skipped != null && n == skipped.Value)) continue;
+                        seen.Add(n); q.Enqueue(n);
+                    }
+                }
+                return seen.Count;
+            }
+            int baseline = Reachable(null);
+            foreach (var c in occupied)
+            {
+                if (c == entrance.Value) continue;
+                if (Reachable(c) == baseline - 1) result.Add(c); // nothing gets cut off -> removable
+            }
+        }
+        _removable = result;
+    }
+
+    private void DrawRisk(Element panel)
+    {
+        ComputeRisk();
+        var grid = panel.GetChildAtIndex(5);
+        if (grid == null) return;
+        int riskRooms = 0;
+        foreach (var kv in _roomIds)
+        {
+            if (kv.Value == null || kv.Value == "Nothing" || kv.Value == "Entrance") continue;
+            var el = grid.GetChildAtIndex(kv.Key.Item1 * 9 + kv.Key.Item2);
+            if (el == null) continue;
+            var r = el.GetClientRectCache;
+            bool removable = _removable.Contains(kv.Key);
+            bool isPath = kv.Value == "Path";
+            _tiers.TryGetValue(kv.Key, out var tier);
+            if (!isPath && removable) riskRooms++;
+            var col2 = removable ? Color.FromArgb(isPath ? 120 : 230, 255, 70, 60) : Color.FromArgb(isPath ? 90 : 220, 80, 230, 120);
+            Diamond(r, 3, col2, isPath ? 1 : 3, Graphics);
+            if (!isPath)
+            {
+                var c = new Vector2(r.X + r.Width / 2, r.Y + r.Height / 2);
+                Graphics.DrawTextWithBackground($"{(removable ? "RISK" : "bridge")} T{tier}", new Vector2(c.X - 26, c.Y - 26), Color.White, removable ? Color.FromArgb(200, 140, 20, 20) : Color.FromArgb(200, 10, 90, 40));
+            }
+        }
+        var pos2 = new Vector2(1010, 1740);
+        Graphics.DrawTextWithBackground($"ROOMS & UPKEEP: rooms exposed to removal: {riskRooms}. Red = predicted to be removable on close, green = bridge", pos2, Color.Orange, Color.FromArgb(220, 0, 0, 0));
+    }
+
+
+    // Small yellow "!" on rooms that are likely to be destabilised when the temple closes: rooms not powered by a Generator and
+    // Path tiles that are dead ends. The straight Entrance -> Atziri row is labelled ROAD.
+    private void DrawRoomRisk(Element panel)
+    {
+        var grid = panel.GetChildAtIndex(5); if (grid == null) return;
+        bool Path(string id) => id == "Path" || id == "PoweredPath" || id == "Entrance";
+        bool Special(string id) => id == null || id == "Nothing" || Path(id) || id == "Architect" || id == "AccessChamber" || id == "Atziri" || id.EndsWith("Reward") || id.StartsWith("Biome") || id.StartsWith("Socket");
+        if (RoadWanted && Settings.AtziriRush)
+            for (int sx = 1; sx <= 8; sx++) // rooms standing on the straight Entrance -> Atziri row: when they disappear this row becomes the road
+                if (_roomIds.TryGetValue((sx, 4), out var rid) && rid != null && rid != "Nothing" && !Path(rid) && grid.GetChildAtIndex(sx * 9 + 4) is { } rel)
+                {
+                    var rr = rel.GetClientRectCache;
+                    Graphics.DrawTextWithBackground("ROAD", new Vector2(rr.X + rr.Width / 2 - 20, rr.Y + rr.Height - 30), Color.Black, Color.FromArgb(255, 0, 230, 255));
+                }
+        foreach (var kv in _roomIds)
+        {
+            var c = kv.Key; var id = kv.Value; if (id == null || id == "Nothing" || id == "Entrance" || c.Item1 < 0 || c.Item1 > 8 || c.Item2 < 0 || c.Item2 > 8) continue;
+            bool risky;
+            if (Path(id))
+            {
+                int pn = 0;
+                for (int d = 0; d < 4; d++) if (_roomIds.TryGetValue((c.Item1 + DX[d], c.Item2 + DY[d]), out var nid) && Path(nid)) pn++;
+                risky = pn <= 1;
+            }
+            else risky = !Special(id) && !_powered.Contains(c);
+            if (!risky) continue;
+            var el = grid.GetChildAtIndex(c.Item1 * 9 + c.Item2); if (el == null) continue;
+            var r = el.GetClientRectCache;
+            Graphics.DrawTextWithBackground("!", new Vector2(r.X + r.Width / 2 + 24, r.Y + 6), Color.Black, Color.FromArgb(255, 255, 235, 0));
+        }
+    }
+
+    private void DrawRoadRisk(Element panel)
+    {
+        ComputeRisk();
+        var grid = panel.GetChildAtIndex(5); if (grid == null) return;
+        int tips = 0, bait = 0;
+        foreach (var c in _removable)
+        {
+            if (!_roomIds.TryGetValue(c, out var id) || id == null || id == "Nothing" || id == "Entrance") continue;
+            if (id == "Path" || id == "PoweredPath")
+            {
+                tips++;
+                var el = grid.GetChildAtIndex(c.Item1 * 9 + c.Item2); if (el == null) continue;
+                var r = el.GetClientRectCache;
+                Diamond(r, 2, Color.FromArgb(255, 255, 140, 0), 3, Graphics);
+                Graphics.DrawTextWithBackground("ROAD END", new Vector2(r.X + r.Width / 2 - 28, r.Y + r.Height / 2 - 8), Color.White, Color.FromArgb(210, 150, 70, 0));
+            }
+            else if (!(id == "Architect" || id == "AccessChamber" || id == "Atziri" || id.EndsWith("Reward"))) bait++;
+        }
+        int total = tips + bait;
+        if (total == 0) return;
+        string txt = $"ROAD PROTECTION: {tips} road end(s) can be removed on close, {bait} other room(s) could take the hit instead ({100.0 * tips / total:0}% of removable cells are road). " +
+                     (bait < 2 ? "Place a cheap room on a free cell next to the road (bait). " : "") + "Finish the road in ONE turn before closing. (prediction)";
+        Graphics.DrawTextWithBackground(txt, new Vector2(1010, 1712), Color.Orange, Color.FromArgb(220, 0, 0, 0));
+    }
+
+    // ---------- Mode "route to Architect" ----------
+    // Computes the shortest route of new Path tiles from the existing Path network to a cell next to the Architect.
+    // Cost: 1 per tile + 0.3 per turn (corners need rarer cards). Does not read the plan file.
+    private class RouteStep { public int X, Y; public string Text, Target; public HashSet<string> Doors; }
+    private List<RouteStep> _route = new(); private DateTime _routeTime = DateTime.MinValue;
+    private (int x, int y) _target = (7, 1); private string _targetName = "", _phase = "";
+    private static readonly int[] DX = { -1, 1, 0, 0 }; // L, R, F, B
+    private static readonly int[] DY = { 0, 0, -1, 1 };
+    private static readonly string[] NAZWA_DRZWI = { "L", "R", "F", "B" };
+
+    // the road to the Architect / Atziri only belongs to the Atziri goal; other goals farm the temple itself
+    private bool Upkeep => Settings.FarmGoal.Value == TemplePlanner.UpkeepGoal;
+    private bool RoadWanted => Settings.ShowArchitectRoute && Settings.FarmGoal.Value.StartsWith("Atziri");
+
+    private const int AtziriX = 9, AtziriY = 4; // Atziri's Chamber marker (outside the 9x9 grid)
+    private List<(int x, int y, string name)> _targets = new();
+
+    // Roads to EVERY unconnected target at once (Royal Access Chamber, Atziri's Chamber, Architect). Earlier routes count as
+    // existing network for later ones, so shared stretches are not planned twice; steps are ordered so each tile touches the network.
+    private void ComputeRoute()
+    {
+        if ((DateTime.Now - _routeTime).TotalMilliseconds < 600) return;
+        _routeTime = DateTime.Now;
+        var result = new List<RouteStep>(); _targets = new(); _targetName = ""; _phase = "";
+        try
+        {
+            var occ = new Dictionary<(int, int), string>();
+            foreach (var kv in _roomIds) if (kv.Value != null && kv.Value != "Nothing") occ[kv.Key] = kv.Value;
+            // A target is "connected" when a Path/Entrance touches it.
+            var priority = Settings.AtziriRush ? new[] { "AccessChamber", "Atziri", "Architect" } : new[] { "Architect" };
+            // Atziri rush with the Royal Access Chamber already on the board: skip the Architect, go straight to the chamber and Atziri
+            if (Settings.AtziriRush && _roomIds.Values.Any(r => r == "AccessChamber")) priority = new[] { "AccessChamber", "Atziri" };
+            foreach (var targetId in priority)
+                foreach (var kv in _roomIds)
+                {
+                    if (kv.Value != targetId) continue;
+                    bool connected = false;
+                    for (int d = 0; d < 4; d++)
+                        if (occ.TryGetValue((kv.Key.Item1 + DX[d], kv.Key.Item2 + DY[d]), out var sas) && (sas == "Path" || sas == "Entrance")) connected = true;
+                    if (!connected) _targets.Add((kv.Key.Item1, kv.Key.Item2, targetId)); else _phase += $"{targetId} connected; ";
+                }
+            // Atziri's Chamber is not in TempleRoomData: it is a fixed marker one column beyond the grid at (9,4), next to cell (8,4)
+            // (found 2026-12-20 from the hover rect; tooltip "Complete the Royal Access Chamber to unlock"). Its door cell is (8,4).
+            if (Settings.AtziriRush && !_roomIds.ContainsValue("Atziri"))
+            {
+                bool conn = occ.TryGetValue((8, 4), out var e84) && (e84 == "Path" || e84 == "Entrance" || e84 == "AccessChamber");
+                if (!conn) _targets.Add((AtziriX, AtziriY, "Atziri")); else _phase += "Atziri connected; ";
+            }
+            // Order: Atziri's road FIRST, the Royal Access Chamber LAST - the chamber destabilises (disappears) once it becomes accessible,
+            // so it may only be connected after the road to Atziri exists (otherwise the Architect has to be done again).
+            _targets = _targets.OrderBy(q => q.name == "Atziri" ? 0 : q.name == "AccessChamber" ? 2 : 1).ToList();
+            if (_targets.Count > 0) { _target = (_targets[0].x, _targets[0].y); _targetName = _targets[0].name; }
+            bool firstTarget = true;
+            foreach (var tg in _targets)
+            {
+                // an earlier road may already touch this target (e.g. the Atziri road passes the Royal Access Chamber): it is connected by that road, no extra road
+                bool touched = false;
+                for (int d = 0; d < 4; d++)
+                    if (occ.TryGetValue((tg.x + DX[d], tg.y + DY[d]), out var nb) && (nb == "Path" || nb == "Entrance") && result.Any(r0 => r0.X == tg.x + DX[d] && r0.Y == tg.y + DY[d])) touched = true;
+                if (touched) { _phase += $"{tg.name} is reached by the road above; "; continue; }
+                var steps = RouteTo(tg, occ);
+                // After "Analyze Paths" the first tile must be a cell the game accepts for one of the cards in hand: start the road
+                // at the legal cell that leaves the shortest road to the target (the planner alone cannot see door shapes).
+                if (firstTarget && PathProbeValid) { var alt = RouteViaLegal(tg, occ); if (alt != null) steps = alt; }
+                firstTarget = false;
+                foreach (var st in steps) { st.Target = tg.name; result.Add(st); occ[(st.X, st.Y)] = "Path"; }
+            }
+        }
+        catch (Exception e) { _status = "route: " + e.Message; }
+        _route = result;
+    }
+
+    private List<RouteStep> RouteViaLegal((int x, int y, string name) tg, Dictionary<(int, int), string> occ)
+    {
+        List<RouteStep> best = null; int bestLen = int.MaxValue;
+        foreach (var cell in _pathLegal.Values.SelectMany(v => v).Where(c => !occ.ContainsKey(c)).Distinct())
+        {
+            var occ2 = new Dictionary<(int, int), string>(occ) { [cell] = "Path" };
+            List<RouteStep> rest;
+            if (Math.Abs(cell.Item1 - tg.x) + Math.Abs(cell.Item2 - tg.y) == 1) rest = new();
+            else { rest = RouteTo(tg, occ2, cell); if (rest.Count == 0) continue; }
+            if (1 + rest.Count >= bestLen) continue;
+            bestLen = 1 + rest.Count;
+            var cards = _pathLegal.Where(kv => kv.Value.Contains(cell)).Select(kv => "#" + (kv.Key + 1));
+            var first = new RouteStep { X = cell.Item1, Y = cell.Item2, Text = "Path card " + string.Join(" or ", cards) + " (game-legal cell)", Doors = null };
+            best = new List<RouteStep> { first }; best.AddRange(rest);
+        }
+        return best;
+    }
+
+    private List<RouteStep> RouteTo((int x, int y, string name) tg, Dictionary<(int, int), string> occ, (int, int)? onlyStart = null)
+    {
+        var result = new List<RouteStep>();
+        bool Occupied(int x, int y) => occ.TryGetValue((x, y), out var id) && id != null && id != "Nothing";
+        bool NextToTarget(int x, int y) => Math.Abs(x - tg.x) + Math.Abs(y - tg.y) == 1;
+        var cost = new Dictionary<(int, int, int), double>();
+        var cameFrom = new Dictionary<(int, int, int), (int, int, int)>();
+        var open = new List<(double c, (int, int, int) st)>();
+        foreach (var kv in occ)
+            if (onlyStart != null ? kv.Key == onlyStart.Value : (kv.Value == "Path" || kv.Value == "Entrance")) // the Atziri road must NOT start from / touch the Royal Access Chamber: connecting it makes it destabilise (tooltip)
+            { var st = (kv.Key.Item1, kv.Key.Item2, 4); cost[st] = 0; open.Add((0, st)); }
+        (int, int, int)? finish = null;
+        while (open.Count > 0)
+        {
+            int best = 0;
+            for (int i = 1; i < open.Count; i++) if (open[i].c < open[best].c) best = i;
+            var (c, cur) = open[best]; open.RemoveAt(best);
+            if (c > cost[cur]) continue;
+            if (!Occupied(cur.Item1, cur.Item2) && NextToTarget(cur.Item1, cur.Item2)) { finish = cur; break; }
+            for (int d = 0; d < 4; d++)
+            {
+                int nx = cur.Item1 + DX[d], ny = cur.Item2 + DY[d];
+                if (nx < 0 || ny < 0 || nx > 8 || ny > 8 || Occupied(nx, ny)) continue;
+                double nc = c + 1 + ((cur.Item3 != 4 && cur.Item3 != d) ? 0.3 : 0);
+                if (tg.name != "AccessChamber" && NextToRac(occ, nx, ny)) nc += 6; // a Path beside the Royal Access Chamber would open it too early
+                var ns = (nx, ny, d);
+                if (!cost.TryGetValue(ns, out var old) || nc < old) { cost[ns] = nc; cameFrom[ns] = cur; open.Add((nc, ns)); }
+            }
+        }
+        if (finish == null) return result;
+        var steps = new List<(int x, int y, int d)>();
+        var t = finish.Value;
+        while (cameFrom.ContainsKey(t)) { steps.Add((t.Item1, t.Item2, t.Item3)); t = cameFrom[t]; }
+        steps.Reverse(); // steps[i].d = direction of entering this cell
+        for (int i = 0; i < steps.Count; i++)
+        {
+            var doors = new HashSet<string>();
+            int entry = steps[i].d;                       // we came from the direction opposite to entry
+            doors.Add(NAZWA_DRZWI[entry ^ 1]);            // L<->R, F<->B
+            if (i + 1 < steps.Count) doors.Add(NAZWA_DRZWI[steps[i + 1].d]);
+            else for (int d = 0; d < 4; d++) if (steps[i].x + DX[d] == tg.x && steps[i].y + DY[d] == tg.y) doors.Add(NAZWA_DRZWI[d]);
+            result.Add(new RouteStep { X = steps[i].x, Y = steps[i].y, Text = DescribeCard(doors), Doors = doors });
+        }
+        return result;
+    }
+
+    private static bool NextToRac(Dictionary<(int, int), string> occ, int x, int y)
+    {
+        for (int d = 0; d < 4; d++) if (occ.TryGetValue((x + DX[d], y + DY[d]), out var id) && id == "AccessChamber") return true;
+        return false;
+    }
+
+    private static string DescribeCard(HashSet<string> d)
+    {
+        if (d.Contains("L") && d.Contains("R")) return "STRAIGHT HORIZONTAL (lines going up-right)";
+        if (d.Contains("F") && d.Contains("B")) return "STRAIGHT VERTICAL (lines going down-right)";
+        string corner = d.Contains("R") && d.Contains("B") ? "┌" : d.Contains("L") && d.Contains("B") ? "┐" : d.Contains("R") && d.Contains("F") ? "└" : "┘";
+        return $"CORNER {corner} (or cross)";
+    }
+
+    // Marks the room that should receive the destabilisation-lock medallion (Juatalotli's Medallion).
+    // Observed in game: the lock cannot be used on special rooms (Access Chamber, Atziri, reward vaults, Architect),
+    // so we pick the highest-tier ordinary room, preferring rooms that are hard to rebuild.
+    private static readonly string[] MedallionSkip = { "Path", "PoweredPath", "Entrance", "Nothing", "Architect", "AccessChamber", "Atziri",
+        "CurrencyReward", "LineageSupportReward", "SocketableReward", "TabletReward", "UniqueReward", "UnsocketingReward", "DeadSpymaster" };
+    private static readonly string[] MedallionPreference = { "Corruption", "TranscendentBarracks", "SynthfleshLab", "GolemWorks", "Smithy", "AlchemyLab", "Thaumaturge", "Commander", "Armoury", "Garrison" };
+
+
+
+    // ---------- Room planner (rules in Planner.cs) ----------
+    private List<TemplePlanner.Move> _moves = new(); private string _plannerHash = ""; private string _plannerInfo = "";
+    private int _rerollSlot = -1;
+    private (int x, int y, double gain, string room)? _boost; private int _boostSlot = -1, _lockSlot = -1; private string _medNote = "";
+    private List<TemplePlanner.Card> _handCards = new();
+
+    private DateTime _plannerTick = DateTime.MinValue;
+    private void ComputePlanner(Element panel)
+    {
+        if ((DateTime.Now - _plannerTick).TotalMilliseconds < 400) return;
+        _plannerTick = DateTime.Now;
+        var board = new string[9, 9];
+        foreach (var kv in _roomIds) if (kv.Key.Item1 is >= 0 and < 9 && kv.Key.Item2 is >= 0 and < 9 && kv.Value != "Nothing") board[kv.Key.Item1, kv.Key.Item2] = kv.Value;
+
+        var cards = new List<TemplePlanner.Card>(); var seen = new Dictionary<string, int>(); var hand = "";
+        try
+        {
+            var list = panel.GetChildAtIndex(9).GetChildAtIndex(2);
+            for (int i = 0; i < (int)list.ChildCount; i++)
+            {
+                var t = list.GetChildAtIndex(i).GetChildAtIndex(3)?.Text; if (string.IsNullOrEmpty(t)) continue;
+                hand += t + ";";
+                seen.TryGetValue(t, out var nth); seen[t] = nth + 1;
+                var room = TemplePlanner.RoomFromText(t); if (room == null) continue;
+                cards.Add(new TemplePlanner.Card { Text = t, Room = room, HandIndex = i, Nth = nth });
+            }
+        }
+        catch { }
+        var meds = ReadMedallions(panel); _boostSlot = -1; _lockSlot = -1; _rerollSlot = -1; bool hasBoost = false;
+        foreach (var m in meds)
+        {
+            hand += $"|M{m.Slot}:{m.Effect}";
+            var e = m.Effect ?? "";
+            if (e.StartsWith("Use to add Room:", StringComparison.OrdinalIgnoreCase))
+            {
+                var name = e.Substring(e.IndexOf(':') + 1).Trim(); var room = TemplePlanner.RoomFromText(name);
+                if (room != null) cards.Add(new TemplePlanner.Card { Text = $"{m.Name}: {name}", Room = room, MedSlot = m.Slot });
+            }
+            else if (e.Contains("increase the Tier", StringComparison.OrdinalIgnoreCase)) { hasBoost = true; if (_boostSlot < 0) _boostSlot = m.Slot; }
+            else if (e.Contains("Destabilisation", StringComparison.OrdinalIgnoreCase)) _lockSlot = m.Slot;
+            else if (e.Contains("reroll the Room Cards", StringComparison.OrdinalIgnoreCase) && !e.Contains("Restricted Room", StringComparison.OrdinalIgnoreCase) || e.Contains("reroll the Room Cards", StringComparison.OrdinalIgnoreCase) && e.Contains("available", StringComparison.OrdinalIgnoreCase)) { if (_rerollSlot < 0) _rerollSlot = m.Slot; } // Puhuarte: new hand (more Path cards)
+        }
+        TemplePlanner.MaxTier = _tiers.Values.Any(v => v >= 4) ? 4 : Settings.MaxRoomTier.Value;
+        TemplePlanner.UseSurvival = Settings.UseSurvival;
+        TemplePlanner.RoadBonus = Settings.RoadBonusPct.Value / 100.0;
+        TemplePlanner.FirstMove = OracleAllows;
+        _plannerBaseKey = Settings.FarmGoal.Value + "|t" + TemplePlanner.MaxTier + "|" + Settings.RoadBonusPct.Value + (Settings.KeepRoadForValuable ? "k" : "") + (Settings.RoadFirstOnly ? "r" : "") + (Settings.UseSurvival ? "s" : "") + "|" + TemplePlanner.OverridesVersion + "|" + hand + "#" + string.Join(",", _roomIds.OrderBy(k => k.Key).Select(k => $"{k.Key}{k.Value}"));
+        var key = _plannerBaseKey + "|m" + _medVer;
+        if (key == _plannerHash) return;
+        _plannerHash = key; _handCards = cards;
+        TemplePlanner.Known = _tiers.Where(kv => board[kv.Key.Item1, kv.Key.Item2] != null && !TemplePlanner.IsPath(board[kv.Key.Item1, kv.Key.Item2]))
+            .ToDictionary(kv => kv.Key, kv => kv.Value); // game-reported tiers win over the adjacency model
+
+        if (RoadWanted) ComputeRoute(); else _route.Clear(); // route cells stay free only for the Atziri goal
+        var reserved = new HashSet<(int, int)>(_route.Select(r => (r.X, r.Y)));
+        TemplePlanner.RouteCells = new HashSet<(int, int)>(reserved);
+        TemplePlanner.KeepRoadForValuable = Settings.KeepRoadForValuable;
+        if (RoadWanted)
+        {
+            // Once Atziri is connected, the Entrance -> Atziri road IS the stable trunk (it should not destabilise): keep it as the trunk
+            // even when no target is left, so rooms are built around it and not around side branches.
+            var tg = _targets.Select(q => (q.x, q.y)).ToList();
+            if (Settings.AtziriRush && !tg.Contains((AtziriX, AtziriY)) && TemplePlanner.IsPath(board[8, 4]) ) tg.Add((AtziriX, AtziriY));
+            TemplePlanner.ComputeTrunk(board, reserved, tg);
+        }
+        else TemplePlanner.Trunk = new();
+        // The ideal Atziri road is the STRAIGHT row from the Entrance (0,4) to the Atziri door (8,4): keep every free cell of it for Path, never for a room
+        if (RoadWanted && Settings.AtziriRush)
+            for (int sx = 1; sx <= 8; sx++) if (!_roomIds.TryGetValue((sx, 4), out var sid) || sid == null || sid == "Nothing") reserved.Add((sx, 4));
+        foreach (var bc in _blockedCells) reserved.Add(bc); // cells the game refused during auto-place
+        // keep the Architect/Atziri/Access chamber neighbourhood free: a route may still be needed there
+        bool roadFirst = Settings.RoadFirstOnly && RoadWanted && _route.Any(r => r.Target == "Atziri") && RoadCanProgress(panel); // no Path card in hand = the road cannot progress now, so rooms may be placed (the route cells stay reserved) // only the Atziri road blocks rooms; the Access Chamber / Architect roads wait until the rooms are set // build the simplest road first, rooms only after it is finished
+        _moves = roadFirst ? new() : TemplePlanner.Plan(board, cards, reserved, 8);
+        var after = TemplePlanner.Apply(board, _moves);
+        _boost = hasBoost ? TemplePlanner.BestTierBoost(after, (x, y) => MedAllowed("boost", x, y)) : null;
+        _plannerInfo = roadFirst ? $"road first: {_route.Count(r => r.Target == "Atziri")} Path tile(s) to Atziri left, rooms wait" : _moves.Count == 0 ? "no placement improves the temple with this hand" : $"{_moves.Count} placements, +{_moves.Sum(m => m.Delta):0} value";
+        _medNote = "";
+    }
+
+
+
+    // The road blocks the rooms only while a Path card can actually be placed on its first cell: a card in hand that the game does not accept there
+    // (after a Path scan), or a first cell the game refused, must not leave auto-place with nothing to do.
+    private bool RoadCanProgress(Element panel)
+    {
+        if (PathCardsInHand(panel) == 0 || _route.Count == 0) return false;
+        var k = _route[0];
+        if (_roadBlocked != null && _roadBlocked.Value == (k.X, k.Y)) return false;
+        return PathCardsFor(HandIndices(panel, "Path"), (k.X, k.Y)).Count > 0;
+    }
+
+    private static int PathCardsInHand(Element panel)
+    {
+        try
+        {
+            var list = panel.GetChildAtIndex(9).GetChildAtIndex(2);
+            int n = 0;
+            for (int i = 0; i < (int)list.ChildCount; i++)
+                if (string.Equals(list.GetChildAtIndex(i).GetChildAtIndex(3)?.Text, "Path", StringComparison.OrdinalIgnoreCase)) n++;
+            return n;
+        }
+        catch { return 0; }
+    }
+
+
+    // Medallions: the slot elements carry no data, but each slot's Tooltip element (created while the Temple Console is
+    // open) holds the text: Tooltip.Children[0].Children[0] = name, Tooltip.Children[1].Children[0] = effect line.
+    private List<(int Slot, string Name, string Effect)> ReadMedallions(Element panel)
+    {
+        var res = new List<(int, string, string)>();
+        var list = panel?.GetChildAtIndex(11)?.GetChildAtIndex(2);
+        if (list == null) return res;
+        for (int i = 0; i < 6; i++)
+        {
+            try
+            {
+                var tip = list.GetChildAtIndex(i)?.Tooltip;
+                if (tip == null || tip.Address == 0) continue;
+                var name = tip.GetChildAtIndex(0)?.GetChildAtIndex(0)?.Text;
+                var effect = tip.GetChildAtIndex(1)?.GetChildAtIndex(0)?.Text;
+                if (!string.IsNullOrEmpty(name)) res.Add((i, name, effect ?? ""));
+            }
+            catch { }
+        }
+        return res;
+    }
+}
