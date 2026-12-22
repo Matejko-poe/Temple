@@ -201,6 +201,8 @@ public static class TemplePlanner
         // Verify 2026-12-20: Spymaster next to a Garrison that has a Commander is ALLOWED by the game ((3,5),(4,4)), but a Commander next to a
         // Garrison/Barracks that has a Spymaster is NOT ((1,8) beside Legion Barracks (0,8) with Spymaster (0,7)): the rule is one-directional.
         ("AlchemyLab", "Armoury", "AlchemyLab"), ("SynthfleshLab", "Garrison", "SynthfleshLab"), ("SynthfleshLab", "Garrison", "Armoury"),
+        // 104 boards compared with the game's green cells (2026-12-22): these two were the missing rules behind 12 of 16 wrong suggestions
+        ("Smithy", "Armoury", "Smithy"), ("ViperSpymaster", "Garrison", "Commander"),
     };
 
     static readonly int[] DX = { -1, 1, 0, 0 }; static readonly int[] DY = { 0, 0, -1, 1 };
@@ -358,7 +360,7 @@ public static class TemplePlanner
                 if (Empty(r) || !Weight.TryGetValue(r, out var w)) continue;
                 int t = TierOf(c, x, y);
                 if (boost.HasValue && boost.Value == (x, y)) t = Math.Min(MaxTier, t + 1);
-                v += w * Mult(r, t) * (RoadBonus > 0 && !IsPath(r) && TouchesRoad(c, x, y) ? 1 + RoadBonus : 1) * (UseSurvival ? 1 - RemovalChance(c, r, x, y) : 1);
+                v += w * Mult(r, t) * (RoadBonus > 0 && !IsPath(r) && TouchesRoad(c, x, y) ? 1 + RoadBonus : 1) * (UseSurvival ? SurvivalFactor(c, r, x, y) : 1);
             }
         return v;
     }
@@ -369,16 +371,26 @@ public static class TemplePlanner
     public static bool UseSurvival = true;
     static readonly Dictionary<string, (int gone, int n)> RemovalStats = new()
     {
-        ["Vault"] = (8, 9), ["TranscendentBarracks"] = (5, 10), ["AlchemyLab"] = (2, 2), ["Thaumaturge"] = (4, 8), ["SynthfleshLab"] = (3, 7),
+        ["TranscendentBarracks"] = (5, 10), ["AlchemyLab"] = (2, 2), ["Thaumaturge"] = (4, 8), ["SynthfleshLab"] = (3, 7),
         ["FleshSurgeon"] = (3, 7), ["Armoury"] = (4, 10), ["Corruption"] = (6, 16), ["GolemWorks"] = (2, 5), ["Commander"] = (6, 18),
         ["ViperLegionBarracks"] = (5, 15), ["Smithy"] = (4, 17), ["ViperSpymaster"] = (2, 9), ["Garrison"] = (0, 3), ["SacrificialChamber"] = (1, 3),
     };
     /// Predicted chance (0..1) that this room is removed by the next close. Unpowered rooms: per-type rate shrunk towards the 38% average;
-    /// rooms powered by a Generator ~29%; a Generator itself ~39%; reward rooms ~12%.
+    /// rooms powered by a Generator ~29%; a Generator itself ~39%; reward rooms ~4% while not looted
+    /// (looted ones carry flag 0x40 and always vanish; the old Vault statistic was made of looted Vaults and was dropped).
+    public static HashSet<(int, int)> Doomed = new(); // one-time rooms already looted in this run (flag 0x40): 20 of 20 vanished at the next close, the Architect 2 of 4
+    /// Share of its value a room keeps in the plan. The temple closes AFTER the run, so a new room always pays in the coming run and, if it survives,
+    /// again later: 1 - p/2. A room that is already looted has nothing left to give.
+    static double SurvivalFactor(string[,] b, string room, int x, int y)
+    {
+        double p = RemovalChance(b, room, x, y);
+        return Doomed.Contains((x, y)) ? 1 - p : 1 - p / 2;
+    }
     public static double RemovalChance(string[,] b, string room, int x, int y)
     {
+        if (Doomed.Contains((x, y))) return 0.97;
         if (room == "Generator") return 0.39;
-        if (room.EndsWith("Reward")) return 0.12;
+        if (room.EndsWith("Reward") || room.StartsWith("Biome")) return 0.04; // 3 of 99 when not looted
         bool powered = room is "SynthfleshLab" or "GolemWorks" or "TranscendentBarracks" ? GensInRange(b, x, y) > 0 : room == "Smithy" && Cnt(b, x, y, "Generator") > 0;
         if (powered) return 0.29;
         return RemovalStats.TryGetValue(room, out var st) ? (st.gone + 0.38 * 6) / (st.n + 6) : 0.38;
@@ -402,6 +414,8 @@ public static class TemplePlanner
             int nx = x + DX[d], ny = y + DY[d];
             var nr = At(b, nx, ny);
             if (Empty(nr) || nr == "Architect" || nr == "Atziri" || nr == "AccessChamber") continue;
+            // hard veto: a Synth Lab is refused even with a Path beside it when a neighbour is a Legion Barracks with a Spymaster or a Garrison with an Armoury
+            if (room == "SynthfleshLab" && (nr == "ViperLegionBarracks" && Cnt(b, nx, ny, "ViperSpymaster") >= 1 || nr == "Garrison" && Cnt(b, nx, ny, "Armoury") >= 1)) return false;
             if (!CanTouch(room, nr)) continue;
             // Generator only attaches through an OPEN DOOR of the neighbour (verified: game rejects Path-adjacent cells whose Path has no door facing them)
             if (room == "Generator" && Doors != null && Doors.TryGetValue((nx, ny), out var dr) && dr.Count > 0 && !dr.Contains((-DX[d], -DY[d]))) continue;
@@ -553,7 +567,6 @@ public static class TemplePlanner
             for (int y = 0; y < N; y++)
             {
                 if (Empty(c[x, y]) || !Weight.ContainsKey(c[x, y]) || TierOf(c, x, y) >= MaxTier) continue;
-                if (c[x, y] == "Corruption") continue; // the game never accepted a Quipolatl boost on Corruption (4 scans), so never suggest it before a scan
                 if (allowed != null && !allowed(x, y)) continue;
                 double g = Value(board, (x, y)) - baseV;
                 if (g > 0 && (best == null || g > best.Value.Item3)) best = (x, y, g, c[x, y]);

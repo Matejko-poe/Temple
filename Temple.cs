@@ -95,11 +95,16 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
             DrawControlWindow(panel);
         }
         SessionLogTick(panel);
+        WalkWorldTick(panel != null);
     }
 
     private Dictionary<(int, int), string> _roomIds = new(); private Dictionary<(int, int), int> _tiers = new(); private DateTime _roomsRead = DateTime.MinValue;
 
-    private HashSet<(int, int)> _powered = new();
+    private HashSet<(int, int)> _powered = new(), _doomed = new();
+    // Room struct byte +1, bit 0x40: set by the game on rooms that will vanish at the next close (seen 12 times, 1 miss; it shows up after a temple run,
+    // minutes before the close). About 40% of the rooms that vanish carry it - mostly rewards, biomes, vaults, Architect - so it is a sure loss, not the full list.
+    private const int OffRoomFlags = 1, DoomedBit = 0x40, BoostedBit = 0x10; // 0x40 = one-time room already looted; 0x10 = already raised by a tier medallion (the game refuses a second one: 35 of 35, and accepted 185 of 185 rooms without the flag)
+    private HashSet<(int, int)> _boosted = new();
     private void ReloadRoomsIfNeeded(Element panel)
     {
         if ((DateTime.Now - _roomsRead).TotalMilliseconds < 400) return;
@@ -108,16 +113,18 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         {
             var dict = panel.AsObject<TempleConsolePanel>().TempleRoomData;
             var m = new Dictionary<(int, int), string>(); var tierMap = new Dictionary<(int, int), int>();
-            var doors = new Dictionary<(int, int), HashSet<(int, int)>>(); var pw = new HashSet<(int, int)>();
+            var doors = new Dictionary<(int, int), HashSet<(int, int)>>(); var pw = new HashSet<(int, int)>(); var dm = new HashSet<(int, int)>(); var bs = new HashSet<(int, int)>(); var rbd = new Dictionary<(int, int), string>();
             if (dict != null) foreach (var kv in dict)
             {
                 m[(kv.Key.X, kv.Key.Y)] = kv.Value.RoomType?.Id ?? "Nothing"; tierMap[(kv.Key.X, kv.Key.Y)] = (int)kv.Value.Unknown1; if (kv.Value.Unknown3 != 0) pw.Add((kv.Key.X, kv.Key.Y));
+                try { if (kv.Value.RoomType?.Id != "Nothing") rbd[(kv.Key.X, kv.Key.Y)] = Convert.ToHexString(GameController.Memory.ReadBytes(kv.Value.Address, 8)); } catch { } // first room bytes, logged to look for state flags (e.g. visited)
+                try { int fl = kv.Value.RoomType?.Id == "Nothing" ? 0 : GameController.Memory.Read<byte>(kv.Value.Address + OffRoomFlags); if ((fl & DoomedBit) != 0) dm.Add((kv.Key.X, kv.Key.Y)); if ((fl & BoostedBit) != 0) bs.Add((kv.Key.X, kv.Key.Y)); } catch { }
                 // Door sides (verified against the game's legal cells, 2026-12-20): Forward=+x, Right=+y, Backward=-x, Left=-y
                 var cs = kv.Value.Connections.ToString(); var dd = new HashSet<(int, int)>();
                 if (cs.Contains("Forward")) dd.Add((1, 0)); if (cs.Contains("Right")) dd.Add((0, 1)); if (cs.Contains("Backward")) dd.Add((-1, 0)); if (cs.Contains("Left")) dd.Add((0, -1));
                 doors[(kv.Key.X, kv.Key.Y)] = dd;
             }
-            _roomIds = m; _tiers = tierMap; _powered = pw; TemplePlanner.Doors = doors;
+            _roomIds = m; _tiers = tierMap; _powered = pw; _doomed = dm; _boosted = bs; _slRoomBytes = rbd; TemplePlanner.Doomed = dm; TemplePlanner.Doors = doors;
         }
         catch { }
     }
@@ -137,6 +144,8 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         TemplePlanner.Goal = Settings.FarmGoal.Value;
         if (Settings.UsePlanner && !upkeep) ComputePlanner(panel);
         if (Settings.ShowRoomRisk) DrawRoomRisk(panel);
+        if (Settings.ShowWalkRoute) DrawWalkRoute(panel);
+        if (_roomsTotal > 0 && Settings.ShowWalkRoute) Graphics.DrawTextWithBackground($"Temple rooms completed: {_roomsDone}/{_roomsTotal}", new Vector2(panel.GetClientRectCache.X + 12, panel.GetClientRectCache.Y + 8), Color.Black, Color.FromArgb(235, 120, 255, 150));
         if (Settings.AutoMode && !upkeep) { DrawAutoPreview(panel); return; }
         if (Settings.ShowGrid && !Settings.AutoMode) DrawGrid(panel);
         _autoRouteActive = false;
@@ -236,6 +245,12 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         foreach (var kv in _roomIds)
         {
             var c = kv.Key; var id = kv.Value; if (id == null || id == "Nothing" || id == "Entrance" || c.Item1 < 0 || c.Item1 > 8 || c.Item2 < 0 || c.Item2 > 8) continue;
+            if (_doomed.Contains(c) && grid.GetChildAtIndex(c.Item1 * 9 + c.Item2) is { } del)
+            {
+                var dr = del.GetClientRectCache;
+                Graphics.DrawTextWithBackground("LOOTED - VANISHES", new Vector2(dr.X + dr.Width / 2 - 60, dr.Y + dr.Height / 2 - 10), Color.White, Color.FromArgb(235, 220, 0, 0));
+                continue;
+            }
             bool risky;
             if (Path(id))
             {
@@ -481,7 +496,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         TemplePlanner.UseSurvival = Settings.UseSurvival;
         TemplePlanner.RoadBonus = Settings.RoadBonusPct.Value / 100.0;
         TemplePlanner.FirstMove = OracleAllows;
-        _plannerBaseKey = Settings.FarmGoal.Value + "|t" + TemplePlanner.MaxTier + "|" + Settings.RoadBonusPct.Value + (Settings.KeepRoadForValuable ? "k" : "") + (Settings.RoadFirstOnly ? "r" : "") + (Settings.UseSurvival ? "s" : "") + "|" + TemplePlanner.OverridesVersion + "|" + hand + "#" + string.Join(",", _roomIds.OrderBy(k => k.Key).Select(k => $"{k.Key}{k.Value}"));
+        _plannerBaseKey = Settings.FarmGoal.Value + "|t" + TemplePlanner.MaxTier + "|" + Settings.RoadBonusPct.Value + (Settings.KeepRoadForValuable ? "k" : "") + (Settings.RoadFirstOnly ? "r" : "") + (Settings.UseSurvival ? "s" : "") + "|" + TemplePlanner.OverridesVersion + "|d" + _doomed.Count + "|b" + string.Join(";", _boosted.OrderBy(c => c)) + "|" + hand + "#" + string.Join(",", _roomIds.OrderBy(k => k.Key).Select(k => $"{k.Key}{k.Value}"));
         var key = _plannerBaseKey + "|m" + _medVer;
         if (key == _plannerHash) return;
         _plannerHash = key; _handCards = cards;
@@ -509,7 +524,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         bool roadFirst = Settings.RoadFirstOnly && RoadWanted && _route.Any(r => r.Target == "Atziri") && RoadCanProgress(panel); // no Path card in hand = the road cannot progress now, so rooms may be placed (the route cells stay reserved) // only the Atziri road blocks rooms; the Access Chamber / Architect roads wait until the rooms are set // build the simplest road first, rooms only after it is finished
         _moves = roadFirst ? new() : TemplePlanner.Plan(board, cards, reserved, 8);
         var after = TemplePlanner.Apply(board, _moves);
-        _boost = hasBoost ? TemplePlanner.BestTierBoost(after, (x, y) => MedAllowed("boost", x, y)) : null;
+        _boost = hasBoost ? TemplePlanner.BestTierBoost(after, (x, y) => !_boosted.Contains((x, y)) && MedAllowed("boost", x, y)) : null;
         _plannerInfo = roadFirst ? $"road first: {_route.Count(r => r.Target == "Atziri")} Path tile(s) to Atziri left, rooms wait" : _moves.Count == 0 ? "no placement improves the temple with this hand" : $"{_moves.Count} placements, +{_moves.Sum(m => m.Delta):0} value";
         _medNote = "";
     }

@@ -369,6 +369,15 @@ public unsafe partial class Temple
         bool md = Settings.ShowMedallionTarget.Value; if (ImGui.Checkbox("Medallions", ref md)) Settings.ShowMedallionTarget.Value = md;
         ImGui.SameLine(0, 14 * s);
         bool gr = Settings.ShowGrid.Value; if (ImGui.Checkbox("Grid", ref gr)) Settings.ShowGrid.Value = gr;
+        ImGui.SameLine(0, 14 * s);
+        bool wr = Settings.ShowWalkRoute.Value; if (ImGui.Checkbox("Walk", ref wr)) Settings.ShowWalkRoute.Value = wr;
+        if (Settings.ShowWalkRoute.Value)
+        {
+            ImGui.SameLine(0, 8 * s); if (ImGui.SmallButton("done")) WalkDone();
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Mark the next stop of the walk route as visited (it greys out and the route continues from there)");
+            ImGui.SameLine(0, 4 * s); if (ImGui.SmallButton("undo")) WalkUndo();
+            ImGui.SameLine(0, 4 * s); if (ImGui.SmallButton("reset")) WalkReset();
+        }
         ImGui.Separator();
         if (!_autoRun)
         {

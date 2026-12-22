@@ -23,6 +23,15 @@ public class TempleSettings : ISettings
     [Menu("Coordinate Grid", "x,y label on every empty cell")]
     public ToggleNode ShowGrid { get; set; } = new ToggleNode(true);
 
+    [Menu("Walk Route", "Draws the shortest order to run through every room (numbered, blue to orange) from the Entrance, ending at Atziri when the road is built")]
+    public ToggleNode ShowWalkRoute { get; set; } = new ToggleNode(true);
+
+    [Menu("Auto-mark walk stops", "While you run the temple, the room you stand in is marked as visited when the game shows 'Room Completed' (reward and biome rooms: when you reach their centre)")]
+    public ToggleNode AutoWalkMark { get; set; } = new ToggleNode(true);
+
+    [Menu("Walk Route on the map", "Inside the temple, draws the route to the remaining rooms on the minimap and the large map. With the Radar plugin enabled the way to the next room follows the real corridors. Open the Temple Console once after a HUD reload so the plugin knows the board")]
+    public ToggleNode WalkRouteOnMap { get; set; } = new ToggleNode(true);
+
     // ---- Planning ----
     [MenuTab("Planning")]
     [Menu("Farm Goal", "What the room planner optimises. Atziri Rush also draws the road to the Architect / Royal Access Chamber / Atziri; the other goals only plan rooms for farming the temple itself. Upkeep (risk map) switches the planner, auto-place and road off and shows the destabilisation risk instead")]

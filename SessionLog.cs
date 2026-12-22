@@ -26,7 +26,7 @@ public partial class Temple
     private readonly string _slId = Guid.NewGuid().ToString("N").Substring(0, 8);
     private long _slAt, _slPendAt; private bool _slPanelWas, _slSessionDone; private string _slLastKey = "", _slPendKey = "", _slSettingsKey = "", _slArea = "";
     private Dictionary<(int, int), (string id, int tier, bool pow)> _slBoard; private List<string> _slHand = new(); private List<(int x, int y, string room, string card)> _slSuggested = new();
-    private int _slEvents; private string _slNote = "";
+    private int _slEvents; private string _slNote = ""; private HashSet<(int, int)> _slDoomedNow = new(), _slDoomedPrev = new(); private Dictionary<(int, int), string> _slRoomBytes = new();
 
     private void SlWrite(string kind, JObject body)
     {
@@ -55,10 +55,10 @@ public partial class Temple
         return o;
     }
 
-    private static JArray SlBoardJson(Dictionary<(int, int), (string id, int tier, bool pow)> b)
+    private JArray SlBoardJson(Dictionary<(int, int), (string id, int tier, bool pow)> b)
     {
         var a = new JArray();
-        foreach (var kv in b.OrderBy(k => k.Key)) a.Add($"{kv.Key.Item1},{kv.Key.Item2},{kv.Value.id},{kv.Value.tier},{(kv.Value.pow ? 1 : 0)}");
+        foreach (var kv in b.OrderBy(k => k.Key)) a.Add($"{kv.Key.Item1},{kv.Key.Item2},{kv.Value.id},{kv.Value.tier},{(kv.Value.pow ? 1 : 0)},{(_slDoomedNow.Contains(kv.Key) ? 1 : 0)},{(_slRoomBytes.TryGetValue(kv.Key, out var rbs) ? rbs : "")}");
         return a;
     }
 
@@ -90,6 +90,7 @@ public partial class Temple
         {
             string area = ""; try { area = GameController.Area?.CurrentArea?.Name ?? ""; } catch { }
             if (area != _slArea) { if (_slArea != "" || area != "") SlWrite("area", new JObject { ["from"] = _slArea, ["to"] = area }); _slArea = area; }
+            if (area != "" && area.Contains("Temple", StringComparison.OrdinalIgnoreCase)) { SlAreaEntities(area); SlScanCompleted(area); } else { _slEntStage = 0; _slUiSeen.Clear(); _roomsDone = -1; _roomsTotal = -1; }
             if (!_slSessionDone)
             {
                 _slSessionDone = true;
@@ -98,7 +99,7 @@ public partial class Temple
             }
             if (panel == null)
             {
-                if (_slPanelWas) { SlWrite("console_closed", new JObject()); _slPanelWas = false; _slBoard = null; _slLastKey = _slPendKey = ""; }
+                if (_slPanelWas) { SlOnConsole(false); SlWrite("console_closed", new JObject()); _slPanelWas = false; _slBoard = null; _slLastKey = _slPendKey = ""; }
                 return;
             }
             ReloadRoomsIfNeeded(panel);
@@ -107,13 +108,14 @@ public partial class Temple
                 if (kv.Value != null && kv.Value != "Nothing") cur[kv.Key] = (kv.Value, _tiers.TryGetValue(kv.Key, out var t) ? t : 0, _powered.Contains(kv.Key));
             if (cur.Count == 0) return;
 
+            _slDoomedPrev = _slDoomedNow; _slDoomedNow = _doomed;
             var sj = SlSettings().ToString(Formatting.None);
             if (sj != _slSettingsKey) { _slSettingsKey = sj; SlWrite("settings", new JObject { ["settings"] = SlSettings() }); }
 
             if (!_slPanelWas)
             {
                 _slPanelWas = true; _slBoard = cur;
-                SlWrite("console_open", new JObject { ["area"] = area, ["board"] = SlBoardJson(cur), ["settings"] = SlSettings() });
+                SlOnConsole(true); SlWrite("console_open", new JObject { ["area"] = area, ["board"] = SlBoardJson(cur), ["settings"] = SlSettings() });
             }
             else if (_slBoard != null) SlDiff(_slBoard, cur);
             _slBoard = cur;
@@ -154,14 +156,81 @@ public partial class Temple
         catch (Exception e) { _slNote = "Log error: " + e.Message; }
     }
 
+    // Inside the temple (a run): the player and the entities with their grid positions, ~12 s and ~90 s after entering. This is what lets the board rooms be
+    // matched to places in the real area, so the walk route can later be drawn in the world (Radar plugin: Radar.LookForRoute).
+    private int _slEntStage; private long _slEntAt; private string _slEntArea = "";
+    private void SlAreaEntities(string area)
+    {
+        if (area != _slEntArea) { _slEntArea = area; _slEntStage = 0; _slEntAt = Environment.TickCount64; }
+        long age = Environment.TickCount64 - _slEntAt;
+        if (!(_slEntStage == 0 && age > 12000 || _slEntStage == 1 && age > 90000)) return;
+        _slEntStage++;
+        var list = new JArray(); int n = 0;
+        foreach (var e in GameController.EntityListWrapper.OnlyValidEntities)
+        {
+            if (n >= 600) break;
+            try { var p = e.GridPos; list.Add(new JObject { ["path"] = e.Path, ["type"] = e.Type.ToString(), ["x"] = Math.Round(p.X, 1), ["y"] = Math.Round(p.Y, 1), ["rarity"] = e.Rarity.ToString() }); n++; } catch { }
+        }
+        string pl = null; try { var pp = GameController.Player.GridPos; pl = $"{pp.X:0.#},{pp.Y:0.#}"; } catch { }
+        SlWrite("area_entities", new JObject { ["area"] = area, ["stage"] = _slEntStage, ["player"] = pl, ["entities"] = list });
+    }
+
+    // "Room completed": the game shows that text when a room is cleared. The visible UI is scanned once a second inside the temple; each time such a text
+    // appears it is logged with its UI path (so it can be read directly later) and the player position.
+    private long _slUiAt; private readonly HashSet<string> _slUiSeen = new(); private int _roomsDone = -1, _roomsTotal = -1;
+    partial void SlOnRoomCompleted();
+    partial void SlOnConsole(bool opened);
+    private void SlScanCompleted(string area)
+    {
+        if (Environment.TickCount64 - _slUiAt < 1000) return; _slUiAt = Environment.TickCount64;
+        var ui = GameController.IngameState?.IngameUi; if (ui == null) return;
+        int budget = 1800; var found = new List<(string path, string text)>();
+        void Walk(Element e, string path, int depth)
+        {
+            if (e == null || budget-- <= 0 || depth > 7) return;
+            try
+            {
+                if (!e.IsVisibleLocal) return;
+                var t = e.Text; if (!string.IsNullOrEmpty(t) && t.Contains("completed", StringComparison.OrdinalIgnoreCase) && t.Length < 120) found.Add((path, t));
+                int n = (int)e.ChildCount; for (int i = 0; i < n && i < 60; i++) Walk(e.GetChildAtIndex(i), path + "." + i, depth + 1);
+            }
+            catch { }
+        }
+        Walk(ui, "ui", 0);
+        // quest tracker "Completed Temple Rooms (11/20)": the counter goes up when a room is completed
+        foreach (var f in found)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(f.text, @"Completed Temple Rooms\s*\((\d+)\s*/\s*(\d+)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!m.Success) continue;
+            int done = int.Parse(m.Groups[1].Value), total = int.Parse(m.Groups[2].Value);
+            if (done != _roomsDone || total != _roomsTotal)
+            {
+                _roomsDone = done; _roomsTotal = total;
+                string pl0 = null; try { var pp = GameController.Player.GridPos; pl0 = $"{pp.X:0.#},{pp.Y:0.#}"; } catch { }
+                SlWrite("rooms_progress", new JObject { ["done"] = done, ["total"] = total, ["player"] = pl0, ["path"] = f.path });
+            }
+            break;
+        }
+        var now = new HashSet<string>(found.Select(f => f.path + "|" + f.text));
+        var fresh = found.Where(f => !_slUiSeen.Contains(f.path + "|" + f.text)).ToList();
+        _slUiSeen.Clear(); foreach (var k in now) _slUiSeen.Add(k);
+        if (fresh.Count == 0) return;
+        string pl = null; try { var pp = GameController.Player.GridPos; pl = $"{pp.X:0.#},{pp.Y:0.#}"; } catch { }
+        var a = new JArray(); foreach (var f in fresh) a.Add(new JObject { ["path"] = f.path, ["text"] = f.text });
+        SlWrite("room_completed", new JObject { ["area"] = area, ["texts"] = a, ["player"] = pl });
+        if (fresh.Any(f => IsRoomCompleted(f.text))) OnRoomCompletedHere("scan");
+        SlOnRoomCompleted();
+    }
+
     private void SlDiff(Dictionary<(int, int), (string id, int tier, bool pow)> prev, Dictionary<(int, int), (string id, int tier, bool pow)> cur)
     {
         var removed = prev.Where(k => !cur.ContainsKey(k.Key)).Select(k => k.Key).ToList();
         if (removed.Count >= 3)
         {
             var rem = new JArray();
-            foreach (var c in removed) { var (pn, rn) = SlNeighbours(prev, c); var v = prev[c]; rem.Add(new JObject { ["x"] = c.Item1, ["y"] = c.Item2, ["room"] = v.id, ["tier"] = v.tier, ["powered"] = v.pow, ["pathNb"] = pn, ["roomNb"] = rn }); }
-            SlWrite("closing", new JObject { ["before"] = SlBoardJson(prev), ["removed"] = rem, ["after"] = SlBoardJson(cur), ["cellsBefore"] = prev.Count, ["removedCount"] = removed.Count });
+            foreach (var c in removed) { var (pn, rn) = SlNeighbours(prev, c); var v = prev[c]; rem.Add(new JObject { ["x"] = c.Item1, ["y"] = c.Item2, ["room"] = v.id, ["tier"] = v.tier, ["powered"] = v.pow, ["pathNb"] = pn, ["roomNb"] = rn, ["flagged"] = _slDoomedPrev.Contains(c) }); }
+            WalkReset(); // a new temple: nothing visited yet
+            _slDoomedNow = _slDoomedPrev; SlWrite("closing", new JObject { ["before"] = SlBoardJson(prev), ["removed"] = rem, ["after"] = SlBoardJson(cur), ["cellsBefore"] = prev.Count, ["removedCount"] = removed.Count });
             return;
         }
         var added = cur.Where(k => !prev.TryGetValue(k.Key, out var p) || p.id != k.Value.id).ToList();
