@@ -74,10 +74,11 @@ public unsafe partial class Temple
         foreach (var kv in _roomIds)
         {
             if (kv.Value == null || Array.IndexOf(MedallionSkip, kv.Value) >= 0) continue;
+            if (Giga && GigaLayout.BaitSlots.Contains(kv.Key)) continue; // bait is meant to vanish
             if (!MedAllowed("lock", kv.Key.Item1, kv.Key.Item2)) continue; // verified: the game does not accept this cell for the lock medallion
             _tiers.TryGetValue(kv.Key, out var tier);
             int pref = Array.IndexOf(MedallionPreference, kv.Value);
-            int score = tier * 100 + (pref < 0 ? 0 : 50 - pref * 5);
+            int score = tier * 100 + (pref < 0 ? 0 : 50 - pref * 5) + (SmithyFarm && kv.Value == "Smithy" && tier >= 3 ? 1000 : 0);
             if (score > bestScore) { bestScore = score; best = kv.Key; }
         }
         return best;
@@ -99,7 +100,7 @@ public unsafe partial class Temple
         {
             ComputeRoute();
             var pathIdx = HandIndices(panel, "Path");
-            if (_route.Count > 0 && pathIdx.Count > 0) pathIdx = PathCardsFor(pathIdx, (_route[0].X, _route[0].Y)); // only cards the game accepts there (after "Analyze Paths")
+            if (_route.Count > 0 && pathIdx.Count > 0) pathIdx = _routeBlocked ? new List<int>() : PathCardsFor(pathIdx, (_route[0].X, _route[0].Y)); // only cards the game accepts there (after "Analyze Paths")
             if (_route.Count > 0 && pathIdx.Count > 0)
             {
                 var k = _route[0];
@@ -124,8 +125,9 @@ public unsafe partial class Temple
         bool noCrystals = false; // cards already in hand are placed for free; crystals are only spent to refresh the temple (new cards)
 
         // Atziri rush: the road to Access Chamber / Atziri is the top priority, it comes before any room (rooms, the Architect and the key room are easier to reach afterwards)
-        if (Settings.AtziriRush && Settings.UsePlanner && !upkeep) { _plannerTick = DateTime.MinValue; ComputePlanner(panel); }
-        if (Settings.AtziriRush) { var first = RoadStep(panel, grid, upkeep, noCrystals); if (first != null) return first; }
+        bool pathsFirst = Settings.AtziriRush || Giga || !RoadGoal;
+        if (pathsFirst && Settings.UsePlanner && !upkeep) { _plannerTick = DateTime.MinValue; ComputePlanner(panel); }
+        if (pathsFirst) { var first = RoadStep(panel, grid, upkeep, noCrystals); if (first != null) return first; }
 
         if (Settings.UsePlanner && !upkeep)
         {
@@ -193,11 +195,11 @@ public unsafe partial class Temple
                     {
                         if (_verifyRun) { _apAt = now + 200; return; }
                         ComputePlanner(panel);
-                        if ((_moves.Count == 0 || Settings.AtziriRush) && !PathProbeValid && _probeTries < 2 && HandIndices(panel, "Path").Count > 0)
+                        if ((_moves.Count == 0 || Settings.AtziriRush || Giga || !RoadGoal) && !AllPathKnown(panel) && _probeTries < 2 && HandIndices(panel, "Path").Count > 0)
                         {
                             _probeTries++; _autoStatus = "re-scanning Path cards..."; StartPathProbe(); _apAt = now + 300; return;
                         }
-                        if (PathProbeValid) _probeTries = 0;
+                        if (AllPathKnown(panel)) _probeTries = 0;
                     }
                     _cur = NextStep(panel);
                     if (_cur == null) { StopAuto("done"); return; }

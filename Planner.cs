@@ -66,13 +66,16 @@ public static class TemplePlanner
     // Numbers are judgement calls (what each room gives), not market prices.
     public static readonly string[] Goals =
     {
-        "Atziri Rush (progress)", "Balanced temple farm", "Currency & rarity", "Monsters & XP", "Lock medallions (Legion)", "Rare monsters (Corruption)", "Profit (live prices)", UpkeepGoal
+        "Atziri Rush (progress)", "Giga Temple (blueprint)", "Smithy farm (Vaal Infusers)", "Balanced temple farm", "Currency & rarity", "Monsters & XP", "Lock medallions (Legion)", "Rare monsters (Corruption)", "Profit (live prices)", UpkeepGoal
     };
     public const string UpkeepGoal = "Upkeep (risk map)";
+    public const string SmithyGoal = "Smithy farm (Vaal Infusers)";
     public static string Goal = Goals[0];
     static Dictionary<string, double> W(params (string r, double w)[] a) { var d = new Dictionary<string, double>(); foreach (var (r, w) in a) d[r] = w; return d; }
     static readonly Dictionary<string, Dictionary<string, double>> Profiles = new()
     {
+        // Smithy farm: only Smithies of tier III+ pay (see TierWeight); Golem Works and a Generator get them there, the rest is filler
+        [SmithyGoal] = W(("Smithy", 14), ("GolemWorks", 3), ("Generator", 4), ("Armoury", 1.5), ("Corruption", 1), ("TranscendentBarracks", 1), ("ViperLegionBarracks", 1), ("Garrison", 0.6), ("Commander", 0.6), ("AlchemyLab", 1), ("SynthfleshLab", 0.6), ("Thaumaturge", 0.6), ("ViperSpymaster", 0.6), ("FleshSurgeon", 0.6), ("Vault", 0.6), ("SacrificialChamber", 0.6)),
         // rooms that make Architect/Atziri fights survivable and quick: few extra monsters, no elite scaling; mostly upkeep value
         ["Atziri Rush (progress)"] = W(("Corruption", 10), ("TranscendentBarracks", 9), ("ViperLegionBarracks", 9), ("Garrison", 6), ("Commander", 6), ("Smithy", 6), ("AlchemyLab", 6), ("Armoury", 5), ("SynthfleshLab", 6), ("GolemWorks", 5), ("Thaumaturge", 4), ("ViperSpymaster", 5), ("FleshSurgeon", 3), ("Generator", 3), ("Vault", 4), ("SacrificialChamber", 3)),
         ["Balanced temple farm"] = W(("Corruption", 10), ("TranscendentBarracks", 9), ("ViperLegionBarracks", 9), ("Garrison", 6), ("Commander", 6), ("Smithy", 6), ("AlchemyLab", 6), ("Armoury", 5), ("SynthfleshLab", 6), ("GolemWorks", 5), ("Thaumaturge", 4), ("ViperSpymaster", 5), ("FleshSurgeon", 3), ("Generator", 3), ("Vault", 4), ("SacrificialChamber", 3)),
@@ -95,12 +98,14 @@ public static class TemplePlanner
     public static string GoalInfo(string g) => g switch
     {
         "Atziri Rush (progress)" => "Same room weights as Balanced. The difference: also draws and builds the road (Path tiles) to the Architect / Royal Access Chamber / Atziri. Use it to progress the atlas tree.",
+        SmithyGoal => "No road. Smithies of tier III / IV give a Vaal Infuser to sell: Smithy + Golem Works beside it + power from a Generator. The console shows the whole layout: where every Path, Generator, Golem Works and Smithy goes.",
         "Balanced temple farm" => "No road. Rooms only. Highest weight on Corruption, Barracks (Transcendent / Legion), then Garrison, Commander, Smithy, Alchemy Lab, Synthflesh Lab.",
         "Currency & rarity" => "No road. Item and chest rarity: Alchemy Lab, Smithy, Vault, Sacrificial Chamber, plus Thaumaturge (it levels Corruption / Alchemy Lab / Sacrificial).",
         "Monsters & XP" => "No road. Pack size and XP: Transcendent Barracks, Synthflesh Lab, Garrison, Commander, Flesh Surgeon.",
         "Lock medallions (Legion)" => "No road. Legion Barracks and Spymaster (best source of the Juatalotli lock medallion), then Garrison / Commander as the base of the chain.",
         "Rare monsters (Corruption)" => "No road. Corruption Chamber first, then Thaumaturge, Sacrificial Chamber, Commander (they raise its tier).",
         "Profit (live prices)" => "No road. Balanced weights blended with the Ninja Price value of the item a room feeds (Corruption: Architect's Orb, Alchemy Lab: Core Destabiliser, Smithy: Vaal Infusers). Other rooms keep their Balanced weight. Price is NOT drop rate: see the notes in RESEARCH.md.",
+        "Giga Temple (blueprint)" => "Builds one fixed layout (RsFearless's giga temple): a temporary road, the Smithy / Golem Works ring along it, then a 37-room temple, then the full 52 rooms. Room weights are not used.",
         UpkeepGoal => "Turns the planner, auto-place and the road OFF and shows the destabilisation risk map instead (a prediction from observed closings, no room weights).",
         _ => ""
     };
@@ -150,7 +155,7 @@ public static class TemplePlanner
     public static List<(string goal, double value)> ScoreAll(string[,] board)
     {
         var keep = Goal; var res = new List<(string, double)>();
-        foreach (var g in Goals) { if (g == UpkeepGoal) continue; Goal = g; res.Add((g, Value(board))); }
+        foreach (var g in Goals) { if (g == UpkeepGoal || g.StartsWith("Giga")) continue; Goal = g; res.Add((g, Value(board))); }
         Goal = keep; return res;
     }
     // Tier factor per room, from the real effect ladders: most rooms are +15/30/60% (1:2:4);
@@ -159,7 +164,8 @@ public static class TemplePlanner
     public static int MaxTier = 3;
     static readonly double[] TierSteep = { 0, 1.0, 2.0, 4.0, 8.0 };
     static readonly double[] TierFlat = { 0, 1.0, 1.5, 2.0, 2.5 };
-    static double Mult(string room, int t) => (room == "Garrison" || room == "TranscendentBarracks" || room == "ViperLegionBarracks" ? TierFlat : TierSteep)[t];
+    static readonly double[] TierInfuser = { 0, 0.4, 1.0, 6.0, 8.0 }; // Smithy farm: the Infuser appears at tier III
+    static double Mult(string room, int t) => Goal == SmithyGoal && room == "Smithy" ? TierInfuser[t] : (room == "Garrison" || room == "TranscendentBarracks" || room == "ViperLegionBarracks" ? TierFlat : TierSteep)[t];
 
     // ---------- adjacency of connection (who may touch whom) ----------
     static readonly Dictionary<string, string[]> Allowed = new()
@@ -185,6 +191,7 @@ public static class TemplePlanner
     public static bool IsPath(string id) => id == "Path" || id == "PoweredPath" || id == "Entrance";
     static bool Empty(string id) => id == null || id == "Nothing";
     static bool GarrisonLike(string id) => id == "Garrison" || id == "TranscendentBarracks" || id == "ViperLegionBarracks";
+    public static bool Connects(string a, string b) => CanTouch(a, b);
     static bool CanTouch(string a, string b)
     {
         if (IsPath(b)) return a != null; // any room may sit on a path
@@ -281,27 +288,40 @@ public static class TemplePlanner
         return n;
     }
 
+    // highest tier among the neighbours of one type (1 when there is none): Flesh Surgeon follows its Synth Lab, Thaumaturge its Sacrificial Chamber
+    static int NeighbourTier(string[,] b, int x, int y, string id)
+    {
+        int best = 1;
+        for (int d = 0; d < 4; d++) { int nx = x + DX[d], ny = y + DY[d]; if (At(b, nx, ny) == id) best = Math.Max(best, TierOf(b, nx, ny)); }
+        return best;
+    }
+
     static int TierModel(string[,] b, int x, int y)
     {
         var r = b[x, y];
         int t = 1;
+        // Rules compared with the game's tier on 848 rooms of 71 boards (2026-12-23, medallion-raised rooms left out). Legion / Transcendent Barracks,
+        // Flesh Surgeon and Smithy follow honorcodes' Temple Solver (MPL-2.0 project, rules re-written here), which fits the game better than the old model.
+        bool Powered() => GensInRange(b, x, y) > 0;
         switch (r)
         {
-            case "Garrison": case "TranscendentBarracks": case "ViperLegionBarracks":
-                { bool c = Cnt(b, x, y, "Commander") > 0, a = Cnt(b, x, y, "Armoury") > 0; t = 1 + (c || a ? 1 : 0) + (c && a ? 1 : 0); break; }
+            case "Garrison":
+                { bool c = Cnt(b, x, y, "Commander") > 0, a = Cnt(b, x, y, "Armoury") > 0; t = 1 + (c ? 1 : 0) + (a ? 1 : 0); break; }
+            case "ViperLegionBarracks": t = 2 + (Cnt(b, x, y, "Armoury") > 0 ? 1 : 0); break;
+            case "TranscendentBarracks": t = 2 + (Powered() ? 1 : 0); break;
             case "Commander":
                 { int g = Cnt(b, x, y, "Garrison", "TranscendentBarracks"); t = 1 + (g >= 2 ? 1 : 0) + (g >= 3 ? 1 : 0); break; }
             case "Armoury":
-                { bool s = Cnt(b, x, y, "Smithy") > 0, a = Cnt(b, x, y, "AlchemyLab") > 0; t = 1 + (s || a ? 1 : 0) + (s && a ? 1 : 0); break; }
-            case "Smithy": t = 1 + Math.Min(2, Cnt(b, x, y, "GolemWorks", "Generator")); break;
+                { bool s = Cnt(b, x, y, "Smithy") > 0, a = Cnt(b, x, y, "AlchemyLab") > 0; t = 1 + (s ? 1 : 0) + (a ? 1 : 0); break; }
+            case "Smithy": t = 1 + (Cnt(b, x, y, "GolemWorks") > 0 ? 1 : 0) + (Powered() ? 1 : 0); break;
             case "Generator":
-                { bool a = Cnt(b, x, y, "Thaumaturge") > 0, s = Cnt(b, x, y, "SacrificialChamber") > 0; t = 1 + (a || s ? 1 : 0) + (a && s ? 1 : 0); break; }
+                { bool a = Cnt(b, x, y, "Thaumaturge") > 0, s = Cnt(b, x, y, "SacrificialChamber") > 0; t = 1 + (a ? 1 : 0) + (s ? 1 : 0); break; }
             case "SynthfleshLab": t = 1 + Math.Min(2, Cnt(b, x, y, "FleshSurgeon") + GensInRange(b, x, y)); break;
-            case "FleshSurgeon": t = 1 + (Cnt(b, x, y, "SynthfleshLab") > 0 ? 1 : 0); break;
-            case "GolemWorks": t = 1 + Math.Min(2, GensInRange(b, x, y)); break;
+            case "FleshSurgeon": t = NeighbourTier(b, x, y, "SynthfleshLab"); break;
+            case "GolemWorks": t = 1 + (Cnt(b, x, y, "Smithy") > 0 ? 1 : 0) + (Powered() ? 1 : 0); break;
             case "AlchemyLab": t = 1 + Math.Min(2, Cnt(b, x, y, "Thaumaturge")); break;
-            case "Thaumaturge": t = 1 + Math.Min(2, Cnt(b, x, y, "SacrificialChamber")); break;
-            case "Corruption": t = 1 + Math.Min(2, Cnt(b, x, y, "SacrificialChamber", "Thaumaturge")); break;
+            case "Thaumaturge": t = NeighbourTier(b, x, y, "SacrificialChamber"); break;
+            case "Corruption": t = 1 + (Cnt(b, x, y, "Thaumaturge") > 0 ? 1 : 0) + (Cnt(b, x, y, "SacrificialChamber") > 0 ? 1 : 0); break;
         }
         return Math.Min(3, t);
     }
@@ -362,7 +382,34 @@ public static class TemplePlanner
                 if (boost.HasValue && boost.Value == (x, y)) t = Math.Min(MaxTier, t + 1);
                 v += w * Mult(r, t) * (RoadBonus > 0 && !IsPath(r) && TouchesRoad(c, x, y) ? 1 + RoadBonus : 1) * (UseSurvival ? SurvivalFactor(c, r, x, y) : 1);
             }
-        return v;
+        if (Preferred != null) // master plan: a tie-breaker towards the planned cell, never a reason to hold a card back
+            foreach (var p in Preferred)
+                if (c[p.Key.Item1, p.Key.Item2] == p.Value) v += PlanBonus;
+        return Goal == SmithyGoal ? v + SmithyPotential(c) : v;
+    }
+
+    // Smithy farm: a Smithy (or Golem Works) that can still be completed is worth more than a boxed-in one. A Smithy gets credit for a
+    // Golem Works neighbour it can still receive and for a Path beside it (the way a Generator's power arrives).
+    public static double PotentialScale = 1;
+    public static Dictionary<(int, int), string> Preferred; public static double PlanBonus = 3;
+    static double SmithyPotential(string[,] b)
+    {
+        double v = 0;
+        for (int x = 0; x < N; x++)
+            for (int y = 0; y < N; y++)
+            {
+                if (b[x, y] != "Smithy") continue;
+                bool golem = Cnt(b, x, y, "GolemWorks") > 0, path = false, free = false;
+                for (int d = 0; d < 4; d++)
+                {
+                    int nx = x + DX[d], ny = y + DY[d]; if (!In(nx, ny)) continue;
+                    if (IsPath(b[nx, ny]) || b[nx, ny] == "Generator") path = true;
+                    if (Empty(b[nx, ny])) free = true;
+                }
+                if (!golem && free) v += 3;
+                if (path) v += 4; else if (free) v += 1.5;
+            }
+        return v * PotentialScale;
     }
 
     // ---------- destabilisation model ----------
@@ -408,6 +455,7 @@ public static class TemplePlanner
         if (reserved != null && reserved.Contains((x, y))) return false;
         if (room == "SacrificialChamber")
             for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) if (b[i, j] == "SacrificialChamber") return false;
+        if (SolverRules.Veto(b, room, x, y)) return false;
         bool valid = false;
         for (int d = 0; d < 4; d++)
         {
@@ -416,7 +464,7 @@ public static class TemplePlanner
             if (Empty(nr) || nr == "Architect" || nr == "Atziri" || nr == "AccessChamber") continue;
             // hard veto: a Synth Lab is refused even with a Path beside it when a neighbour is a Legion Barracks with a Spymaster or a Garrison with an Armoury
             if (room == "SynthfleshLab" && (nr == "ViperLegionBarracks" && Cnt(b, nx, ny, "ViperSpymaster") >= 1 || nr == "Garrison" && Cnt(b, nx, ny, "Armoury") >= 1)) return false;
-            if (!CanTouch(room, nr)) continue;
+            if (!CanTouch(room, nr) || SolverRules.NoSupport(b, room, nx, ny)) continue;
             // Generator only attaches through an OPEN DOOR of the neighbour (verified: game rejects Path-adjacent cells whose Path has no door facing them)
             if (room == "Generator" && Doors != null && Doors.TryGetValue((nx, ny), out var dr) && dr.Count > 0 && !dr.Contains((-DX[d], -DY[d]))) continue;
             // other rooms: a ROOM neighbour (not a Path) must have a door facing the cell (the game rejects such cells)

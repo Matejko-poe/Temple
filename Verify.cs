@@ -18,11 +18,11 @@ namespace Temple;
 // when a card is selected - so the picture is the only source.)
 public unsafe partial class Temple
 {
-    private enum VP { Idle, Hide, MoveCard, DownCard, UpCard, WaitSel, MoveBoard, Shot }
+    private enum VP { Idle, Hide, MoveCard, Settle, DownCard, UpCard, WaitSel, MoveBoard, Shot, Unselect, UnDown, UnUp }
     private bool _verifyRun, _hideOverlay; private VP _vp; private long _vpAt, _vDeadline;
     private List<TemplePlanner.Card> _vCards = new(); private int _vIdx;
     private readonly List<(string Text, System.Drawing.Color Col)> _vReport = new();
-    private Vector2 _winPos, _winSize;
+    private Vector2 _winPos, _winSize, _clickAt;
 
     // "Analyze Paths": selects every Path card in the hand one by one and reads the cells the game marks legal for it.
     // The legal set depends on the card's shape, so it is how the shape is learned.
@@ -31,11 +31,21 @@ public unsafe partial class Temple
     private readonly Dictionary<int, HashSet<(int, int)>> _pathLegal = new(); private string _pathKey = "";
     private bool PathProbeValid => _pathLegal.Count > 0 && _pathKey == _plannerHash;
     private List<int> PathCardsFor(List<int> idx, (int, int) cell) =>
-        PathProbeValid ? idx.Where(i => _pathLegal.TryGetValue(i, out var s) && s.Contains(cell)).ToList() : idx;
+        PathProbeValid ? idx.Where(i => !_pathLegal.TryGetValue(i, out var s) || s.Contains(cell)).OrderByDescending(i => _pathLegal.ContainsKey(i)).ToList() : idx;
+    private bool AllPathKnown(Element panel) => PathProbeValid && HandIndices(panel, "Path").All(_pathLegal.ContainsKey);
+
+
+    private int _clickTry;
+    private int GreenCells(Element panel)
+    {
+        var grid = panel.GetChildAtIndex(5); int n = 0;
+        for (int i = 0; i < 81; i++) { var t = grid.GetChildAtIndex(i); if (t != null && GameController.Memory.Read<byte>(t.Address + OffLegal) == 1) n++; }
+        return n;
+    }
 
     private void StartPathProbe()
     {
-        _pathLegal.Clear();
+        _clickTry = 0; _pathLegal.Clear();
         var panel = FindPanelElement(); ClearReport();
         var idx = panel == null ? new List<int>() : HandIndices(panel, "Path");
         if (idx.Count == 0) { _vReport.Add(("No Path cards in hand", System.Drawing.Color.Orange)); return; }
@@ -99,6 +109,8 @@ public unsafe partial class Temple
         {
             int sel = SelectedCardIndex(panel);
             if (sel < 0) { _learnSel = -2; return; }
+            if (sel == _sacrificeIdx) { LearnSacrifice(panel); return; }
+            if (HandIndices(panel, "Path").Contains(sel)) { LearnPath(panel, sel); return; }
             var card = _handCards.FirstOrDefault(c => c.MedSlot < 0 && c.HandIndex == sel); if (card == null || card.Room == "Path") return;
             var key = _plannerBaseKey + "|" + sel; if (key == _learnKey) return; // the hand, board and selection are unchanged
             var grid = panel.GetChildAtIndex(5); var gs = new HashSet<(int, int)>();
@@ -109,8 +121,42 @@ public unsafe partial class Temple
                 if (GameController.Memory.Read<byte>(tile.Address + OffLegal) == 1 || GameController.Memory.Read<byte>(tile.Address + OffUpg) == 1) gs.Add((x, y));
             }
             _learnKey = key; _gameLegal[card.Room] = gs; _gameKey = _plannerBaseKey; _medVer++;
+            CheckSolverRules(card.Room, gs);
         }
         catch { }
+    }
+
+    private int _seenPath = -1; private string _seenPathKey = "";
+    private void LearnPath(Element panel, int sel)
+    {
+        var key = _plannerHash + "|" + sel;
+        if (key != _seenPathKey || sel != _seenPath) { _seenPathKey = key; _seenPath = sel; return; } // one pass later the game has drawn the green cells
+        var grid = panel.GetChildAtIndex(5); var set = new HashSet<(int, int)>();
+        for (int x = 0; x < 9; x++) for (int y = 0; y < 9; y++)
+        {
+            var tile = grid.GetChildAtIndex(x * 9 + y); if (tile != null && GameController.Memory.Read<byte>(tile.Address + OffLegal) == 1) set.Add((x, y));
+        }
+        if (set.Count == 0) return;
+        if (_pathKey != _plannerHash) { _pathLegal.Clear(); _pathKey = _plannerHash; }
+        _pathLegal[sel] = set; _routeTime = DateTime.MinValue;
+    }
+
+    // the green cells of a selected card test the not yet proven rules (SolverRules): a green cell a rule forbids switches that rule off
+    private bool _rulesLoaded;
+    private string RuleFile => Path.Combine(DirectoryFullName, "rule_check.tsv");
+    private void CheckSolverRules(string room, HashSet<(int, int)> green)
+    {
+        if (!_rulesLoaded) { _rulesLoaded = true; SolverRules.Load(RuleFile); }
+        var board = new string[9, 9];
+        foreach (var kv in _roomIds) if (kv.Value != "Nothing" && kv.Key.Item1 is >= 0 and < 9 && kv.Key.Item2 is >= 0 and < 9) board[kv.Key.Item1, kv.Key.Item2] = kv.Value;
+        for (int x = 0; x < 9; x++)
+            for (int y = 0; y < 9; y++)
+            {
+                if (board[x, y] != null) continue;
+                var broken = SolverRules.Check(board, room, x, y, green.Contains((x, y)));
+                if (broken != null) SlWrite("rule_contradicted", new JObject { ["rule"] = broken.Name, ["room"] = room, ["x"] = x, ["y"] = y });
+            }
+        SolverRules.Save(RuleFile); _plannerHash = "";
     }
 
     private bool OracleAllows(TemplePlanner.Card c, int x, int y)
@@ -159,10 +205,16 @@ public unsafe partial class Temple
         _vReport.Add(($"Verify: checking {cards.Count} card type(s) - do not touch the mouse. Overlay is hidden for the screenshots.", System.Drawing.Color.Gold));
     }
 
+    private void FinishVerify()
+    {
+        _verifyRun = false; _hideOverlay = false; _vp = VP.Idle;
+        _vReport.Add(("Verify finished.", System.Drawing.Color.Gold));
+    }
+
     private void StopVerify(string why, System.Drawing.Color col)
     {
-        if (_vp == VP.DownCard) { try { Input.LeftUp(); } catch { } }
-        _verifyRun = false; _hideOverlay = false; _vp = VP.Idle; _vReport.Add((why, col));
+        if (_vp is VP.DownCard or VP.UnUp) { try { Input.LeftUp(); } catch { } }
+        _verifyRun = false; _hideOverlay = false; _vp = VP.Idle; _clickTry = 0; _vReport.Add((why, col));
     }
 
     // panel.Address is an address in the GAME process: it must be read through the HUD memory reader, never dereferenced here.
@@ -183,9 +235,11 @@ public unsafe partial class Temple
                     {
                         if (card.MedSlot < 0 && SelectedCardIndex(panel) == card.HandIndex) { _vp = VP.Shot; _vpAt = now + 200; break; } // already selected: a second click would deselect it
                         var r = card.MedSlot >= 0 ? SlotRect(panel, card.MedSlot) : HandRect(panel, card.HandIndex); if (r == null) { StopVerify("Verify: card not found in hand", System.Drawing.Color.Red); return; }
-                        Input.SetCursorPos(Abs(new Vector2(r.Value.X + r.Value.Width / 2, r.Value.Y + r.Value.Height / 2)));
-                        _vp = VP.DownCard; _vpAt = Delay(); break;
+                        var at = new Vector2(r.Value.X + r.Value.Width / 2, r.Value.Y + r.Value.Height / 2);
+                        _clickAt = at; Input.SetCursorPos(Abs(at + new Vector2(_clickTry * 9 - 12, 6))); // approach from the side: the game must see the mouse move onto the card
+                        _vp = VP.Settle; _vpAt = now + 120; break;
                     }
+                case VP.Settle: Input.SetCursorPos(Abs(_clickAt)); _vp = VP.DownCard; _vpAt = Delay(150); break;
                 case VP.DownCard:
                     if (!GameController.Window.IsForeground()) { _vpAt = now + 100; if (++_focusWaits > 40) StopVerify("Verify: game window did not get focus", System.Drawing.Color.Red); return; }
                     _focusWaits = 0; Input.LeftDown(); _vp = VP.UpCard; _vpAt = now + 50 + _rng.Next(0, 40); break;
@@ -193,6 +247,13 @@ public unsafe partial class Temple
                 case VP.WaitSel:
                     if (card.MedSlot >= 0) { _vp = VP.Shot; _vpAt = now + 500; break; } // medallions: no known selection index, just wait and read the flags
                     if (SelectedCardIndex(panel) == card.HandIndex) { _vp = VP.Shot; _vpAt = now + 400; break; }
+                    if (now > _vDeadline)
+                    {
+                        int green = GreenCells(panel);
+                        var w = GameController.Window.GetWindowRectangleTimeCache;
+                        if (green > 0) { _vp = VP.Shot; break; } // the card is selected, only the selection index does not say so
+                        if (++_clickTry < 3) { _vp = VP.MoveCard; _vpAt = now + 200; break; }
+                    }
                     if (now > _vDeadline) { StopVerify($"Verify: selecting '{card.Text}' did not register (selected index {SelectedCardIndex(panel)}, wanted {card.HandIndex})", System.Drawing.Color.Red); return; }
                     _vpAt = now + 100; break;
                 case VP.MoveBoard:
@@ -203,14 +264,22 @@ public unsafe partial class Temple
                         _vp = VP.Shot; _vpAt = now + 700; break;
                     }
                 case VP.Shot:
+                    _clickTry = 0;
                     if (card.MedSlot >= 0) CompareMed(panel, card); else CompareGreen(panel, card);
-                    if (++_vIdx >= _vCards.Count)
-                    {
-                        _verifyRun = false; _hideOverlay = false; _vp = VP.Idle;
-                        _vReport.Add(("Done. The last card/medallion stays selected - click it again or place/skip as you like.", System.Drawing.Color.Gold));
-                    }
-                    else { _vp = VP.MoveCard; _vpAt = Delay(); }
+                    if (_vIdx + 1 >= _vCards.Count) { _vp = VP.Unselect; _vpAt = Delay(); }
+                    else { _vIdx++; _vp = VP.MoveCard; _vpAt = Delay(); }
                     break;
+                case VP.Unselect: // a second click releases the last card / medallion, so nothing stays selected after the scan
+                    {
+                        var r = card.MedSlot >= 0 ? SlotRect(panel, card.MedSlot) : HandRect(panel, card.HandIndex);
+                        if (r == null || card.MedSlot < 0 && SelectedCardIndex(panel) != card.HandIndex && GreenCells(panel) == 0) { FinishVerify(); break; }
+                        _clickAt = new Vector2(r.Value.X + r.Value.Width / 2, r.Value.Y + r.Value.Height / 2);
+                        Input.SetCursorPos(Abs(_clickAt)); _vp = VP.UnDown; _vpAt = Delay(150); break;
+                    }
+                case VP.UnDown:
+                    if (!GameController.Window.IsForeground()) { _vpAt = now + 100; if (++_focusWaits > 40) FinishVerify(); return; }
+                    _focusWaits = 0; Input.LeftDown(); _vp = VP.UnUp; _vpAt = now + 50 + _rng.Next(0, 40); break;
+                case VP.UnUp: Input.LeftUp(); FinishVerify(); break;
             }
         }
         catch (Exception e) { StopVerify("Verify error: " + e.Message, System.Drawing.Color.Red); }
@@ -252,6 +321,8 @@ public unsafe partial class Temple
             foreach (JObject o in dump) if ((bool?)o["legal"] == true) set.Add(((int)o["x"], (int)o["y"]));
             _pathLegal[card.HandIndex] = set; _pathKey = _plannerHash;
         }
+        // Path legality depends on the card's shape, which only the game knows: list its cells, there is nothing to compare
+        if (card.Room == "Path") { _vReport.Add(($"Path card #{card.HandIndex + 1}: the game accepts {gameN} cell(s)", System.Drawing.Color.LightGreen)); return; }
         string name = TemplePlanner.ShortName(card.Room);
         _vReport.Add(($"{name}: {gameN} valid cell(s)", gameN > 0 ? System.Drawing.Color.LightGreen : System.Drawing.Color.Orange));
     }

@@ -18,6 +18,10 @@ public partial class Temple
 
     private static bool WalkTarget(string id) => id != null && id != "Nothing" && id != "Path" && id != "PoweredPath" && id != "Entrance" && id != "AccessChamber" && id != "Atziri";
     private static bool OneTimeReward(string id) => id != null && (id.EndsWith("Reward") || id.StartsWith("Biome"));
+    // Using the device of these rooms costs the room at the next close (Treasure Vault: opening the central vault; the others from tier III).
+    // Source: honorcodes' Temple Solver; the Vault part matches our data (opened vaults vanished).
+    private bool CostsRoom((int x, int y) c) => _roomIds.TryGetValue(c, out var id)
+        && (id == "Vault" || (_tiers.TryGetValue(c, out var t) && t >= 3 && id is "AlchemyLab" or "Thaumaturge" or "Corruption" or "SacrificialChamber"));
     private void MarkVisited((int x, int y) c) { if (!_walked.Contains(c)) { _walked.Add(c); _walkKey = ""; } }
     private Color LegColor(int i, int alpha) { float f = _walkLegs.Count <= 1 ? 0 : i / (float)(_walkLegs.Count - 1); return Color.FromArgb(alpha, (int)(60 + 195 * f), (int)(255 - 140 * f), 255 - (int)(215 * f)); } // blue -> orange along the run
 
@@ -100,6 +104,7 @@ public partial class Temple
             Graphics.DrawTextWithBackground(atz ? "ATZIRI" : i.ToString(), new Vector2(c.X - 18, c.Y - 36), Color.Black, Color.FromArgb(235, 120, 255, 150));
         }
         foreach (var w in _walked.Concat(_doomed.Where(c => _roomIds.TryGetValue(c, out var did) && WalkTarget(did) && !_walked.Contains(c)))) { var c = Ctr(w); Graphics.DrawTextWithBackground("done", new Vector2(c.X - 16, c.Y - 36), Color.White, Color.FromArgb(200, 90, 90, 90)); Graphics.DrawFrame(new ExileCore2.Shared.RectangleF(c.X - 30, c.Y - 30, 60, 60), Color.FromArgb(160, 120, 120, 120), 3); }
+        foreach (var d in _walkOrder.Skip(1).Where(CostsRoom).Distinct()) { var c = Ctr(d); Graphics.DrawTextWithBackground("device = room lost", new Vector2(c.X - 50, c.Y + 16), Color.White, Color.FromArgb(225, 180, 40, 40)); }
         var s = Ctr(_walkOrder[0]); Graphics.DrawTextWithBackground($"{(_playerCell != null ? "YOU" : _walked.Count > 0 ? "NOW" : "START")}  ({_walkOrder.Count - 1} stops left, {_walkLen} steps)", new Vector2(s.X - 50, s.Y - 36), Color.Black, Color.FromArgb(235, 255, 215, 0));
     }
 

@@ -92,7 +92,8 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
             TickPreflight();
             if (!_verifyRun) LearnSelection(panel);
             if (Settings.ShowGuide && !_hideOverlay) DrawGuide(panel);
-            DrawControlWindow(panel);
+            if (!(_verifyRun && _clickAt.X >= _winPos.X - 4 && _clickAt.X <= _winPos.X + _winSize.X + 4 && _clickAt.Y >= _winPos.Y - 4 && _clickAt.Y <= _winPos.Y + _winSize.Y + 4))
+                DrawControlWindow(panel);
         }
         SessionLogTick(panel);
         WalkWorldTick(panel != null);
@@ -146,6 +147,9 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         if (Settings.ShowRoomRisk) DrawRoomRisk(panel);
         if (Settings.ShowWalkRoute) DrawWalkRoute(panel);
         if (_roomsTotal > 0 && Settings.ShowWalkRoute) Graphics.DrawTextWithBackground($"Temple rooms completed: {_roomsDone}/{_roomsTotal}", new Vector2(panel.GetClientRectCache.X + 12, panel.GetClientRectCache.Y + 8), Color.Black, Color.FromArgb(235, 120, 255, 150));
+        if (Giga) DrawGiga(panel);
+        if (SmithyFarm) DrawSmithy(panel);
+        if (!Giga && !upkeep && Settings.UsePlanner) DrawMaster(panel);
         if (Settings.AutoMode && !upkeep) { DrawAutoPreview(panel); return; }
         if (Settings.ShowGrid && !Settings.AutoMode) DrawGrid(panel);
         _autoRouteActive = false;
@@ -235,7 +239,9 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         var grid = panel.GetChildAtIndex(5); if (grid == null) return;
         bool Path(string id) => id == "Path" || id == "PoweredPath" || id == "Entrance";
         bool Special(string id) => id == null || id == "Nothing" || Path(id) || id == "Architect" || id == "AccessChamber" || id == "Atziri" || id.EndsWith("Reward") || id.StartsWith("Biome") || id.StartsWith("Socket");
-        if (RoadWanted && Settings.AtziriRush)
+        // Fitted on two closings (22:03 and 23:46): every room removed was NOT powered by a Generator, no powered room was ever removed, and
+        // neither road nor powered neighbours protected a room. Path tiles that were dead ends (one Path neighbour) were removed 3/3 times.
+        if (RoadGoal && RoadWanted && Settings.AtziriRush)
             for (int sx = 1; sx <= 8; sx++) // rooms standing on the straight Entrance -> Atziri row: when they disappear this row becomes the road
                 if (_roomIds.TryGetValue((sx, 4), out var rid) && rid != null && rid != "Nothing" && !Path(rid) && grid.GetChildAtIndex(sx * 9 + 4) is { } rel)
                 {
@@ -303,7 +309,8 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
 
     // the road to the Architect / Atziri only belongs to the Atziri goal; other goals farm the temple itself
     private bool Upkeep => Settings.FarmGoal.Value == TemplePlanner.UpkeepGoal;
-    private bool RoadWanted => Settings.ShowArchitectRoute && Settings.FarmGoal.Value.StartsWith("Atziri");
+    // every goal lays Paths: Atziri its road, Giga its snake, the others the Paths of the master plan
+    private bool RoadWanted => !Upkeep && (!RoadGoal && !Giga || Settings.ShowArchitectRoute);
 
     private const int AtziriX = 9, AtziriY = 4; // Atziri's Chamber marker (outside the 9x9 grid)
     private List<(int x, int y, string name)> _targets = new();
@@ -315,6 +322,8 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         if ((DateTime.Now - _routeTime).TotalMilliseconds < 600) return;
         _routeTime = DateTime.Now;
         var result = new List<RouteStep>(); _targets = new(); _targetName = ""; _phase = "";
+        if (Giga) { _route = OrderRoute(GigaRoad()); return; }
+        if (!RoadGoal) { _route = OrderRoute(MasterPathSteps()); return; }
         try
         {
             var occ = new Dictionary<(int, int), string>();
@@ -360,7 +369,31 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
             }
         }
         catch (Exception e) { _status = "route: " + e.Message; }
-        _route = result;
+        _route = OrderRoute(result);
+    }
+
+    // A1 must be a cell that really takes a Path: one the game showed green for a card in hand (when analysed), and otherwise at least
+    // one touching an existing Path or the Entrance - a room in between breaks the plan's chain. When every card is analysed and none
+    // fits the road, say so instead of pointing at a cell the game refuses.
+    private bool _routeBlocked;
+    private List<RouteStep> OrderRoute(List<RouteStep> steps)
+    {
+        _routeBlocked = false;
+        if (steps.Count == 0) return steps;
+        var legal = PathProbeValid ? _pathLegal.Values.SelectMany(v => v).ToHashSet() : new HashSet<(int, int)>();
+        var network = _roomIds.Where(k => k.Value is "Path" or "PoweredPath" or "Entrance").Select(k => k.Key).ToHashSet(); network.Add((0, 4));
+        var rest = steps.ToList(); var ordered = new List<RouteStep>();
+        bool Touches(RouteStep s) => Enumerable.Range(0, 4).Any(d => network.Contains((s.X + DX[d], s.Y + DY[d])));
+        while (rest.Count > 0)
+        {
+            var next = ordered.Count == 0 ? rest.FirstOrDefault(s => legal.Contains((s.X, s.Y))) : null;
+            next ??= rest.FirstOrDefault(Touches) ?? rest[0];
+            rest.Remove(next); ordered.Add(next); network.Add((next.X, next.Y));
+        }
+        var panel = FindPanelElement();
+        _routeBlocked = panel != null && PathCardsInHand(panel) > 0 && !legal.Contains((ordered[0].X, ordered[0].Y))
+            && (AllPathKnown(panel) || !Enumerable.Range(0, 4).Any(d => _roomIds.TryGetValue((ordered[0].X + DX[d], ordered[0].Y + DY[d]), out var n) && n is "Path" or "PoweredPath" or "Entrance"));
+        return ordered;
     }
 
     private List<RouteStep> RouteViaLegal((int x, int y, string name) tg, Dictionary<(int, int), string> occ)
@@ -465,6 +498,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         foreach (var kv in _roomIds) if (kv.Key.Item1 is >= 0 and < 9 && kv.Key.Item2 is >= 0 and < 9 && kv.Value != "Nothing") board[kv.Key.Item1, kv.Key.Item2] = kv.Value;
 
         var cards = new List<TemplePlanner.Card>(); var seen = new Dictionary<string, int>(); var hand = "";
+        _sacrificeIdx = -1;
         try
         {
             var list = panel.GetChildAtIndex(9).GetChildAtIndex(2);
@@ -473,6 +507,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
                 var t = list.GetChildAtIndex(i).GetChildAtIndex(3)?.Text; if (string.IsNullOrEmpty(t)) continue;
                 hand += t + ";";
                 seen.TryGetValue(t, out var nth); seen[t] = nth + 1;
+                if (t.Contains("Sacrifice Room", StringComparison.OrdinalIgnoreCase)) _sacrificeIdx = i;
                 var room = TemplePlanner.RoomFromText(t); if (room == null) continue;
                 cards.Add(new TemplePlanner.Card { Text = t, Room = room, HandIndex = i, Nth = nth });
             }
@@ -507,6 +542,13 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         var reserved = new HashSet<(int, int)>(_route.Select(r => (r.X, r.Y)));
         TemplePlanner.RouteCells = new HashSet<(int, int)>(reserved);
         TemplePlanner.KeepRoadForValuable = Settings.KeepRoadForValuable;
+        if (Giga) { TemplePlanner.Trunk = new(); GigaPlan(board, cards, hasBoost); _medNote = ""; return; }
+        if (!RoadGoal)
+        {
+            TemplePlanner.Trunk = new(); _moves = MasterMoves(board, cards, new HashSet<(int, int)>(_blockedCells), MasterPaths());
+            _boost = hasBoost ? TemplePlanner.BestTierBoost(TemplePlanner.Apply(board, _moves), (x, y) => !_boosted.Contains((x, y)) && MedAllowed("boost", x, y)) : null;
+            _plannerInfo = $"master plan: {_moves.Count} placeable now"; _medNote = ""; return;
+        }
         if (RoadWanted)
         {
             // Once Atziri is connected, the Entrance -> Atziri road IS the stable trunk (it should not destabilise): keep it as the trunk
@@ -522,7 +564,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         foreach (var bc in _blockedCells) reserved.Add(bc); // cells the game refused during auto-place
         // keep the Architect/Atziri/Access chamber neighbourhood free: a route may still be needed there
         bool roadFirst = Settings.RoadFirstOnly && RoadWanted && _route.Any(r => r.Target == "Atziri") && RoadCanProgress(panel); // no Path card in hand = the road cannot progress now, so rooms may be placed (the route cells stay reserved) // only the Atziri road blocks rooms; the Access Chamber / Architect roads wait until the rooms are set // build the simplest road first, rooms only after it is finished
-        _moves = roadFirst ? new() : TemplePlanner.Plan(board, cards, reserved, 8);
+        _moves = roadFirst ? new() : MasterMoves(board, cards, reserved, _route.Select(r => (r.X, r.Y)));
         var after = TemplePlanner.Apply(board, _moves);
         _boost = hasBoost ? TemplePlanner.BestTierBoost(after, (x, y) => !_boosted.Contains((x, y)) && MedAllowed("boost", x, y)) : null;
         _plannerInfo = roadFirst ? $"road first: {_route.Count(r => r.Target == "Atziri")} Path tile(s) to Atziri left, rooms wait" : _moves.Count == 0 ? "no placement improves the temple with this hand" : $"{_moves.Count} placements, +{_moves.Sum(m => m.Delta):0} value";

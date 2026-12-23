@@ -180,7 +180,7 @@ public partial class Temple
         {
             var c = _walkOrder[i]; if (!large && i > 1) continue; bool atz = c == (8, 4) && i == _walkOrder.Count - 1;
             _roomIds.TryGetValue(c, out var id);
-            Tag(atz ? "ATZIRI" : i == 1 ? $"NEXT: {TemplePlanner.ShortName(id)}" : i.ToString(), M(CellToGrid(c)), Color.Black, i == 1 ? Color.FromArgb(235, 255, 215, 0) : Color.FromArgb(200, 120, 255, 150));
+            Tag(atz ? "ATZIRI" : i == 1 ? $"NEXT: {TemplePlanner.ShortName(id)}{(CostsRoom(c) ? " - its device costs the room" : "")}" : i.ToString(), M(CellToGrid(c)), Color.Black, i == 1 ? Color.FromArgb(235, 255, 215, 0) : Color.FromArgb(200, 120, 255, 150));
         }
         void Tag(string t, Vector2 at, Color fg, Color bg) { var sz = Graphics.MeasureText(t); Graphics.DrawTextWithBackground(t, at - sz / 2, fg, bg); }
     }

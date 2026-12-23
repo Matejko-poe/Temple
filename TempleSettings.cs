@@ -35,7 +35,7 @@ public class TempleSettings : ISettings
     // ---- Planning ----
     [MenuTab("Planning")]
     [Menu("Farm Goal", "What the room planner optimises. Atziri Rush also draws the road to the Architect / Royal Access Chamber / Atziri; the other goals only plan rooms for farming the temple itself. Upkeep (risk map) switches the planner, auto-place and road off and shows the destabilisation risk instead")]
-    public ListNode FarmGoal { get; set; } = new ListNode { Values = ["Atziri Rush (progress)", "Balanced temple farm", "Currency & rarity", "Monsters & XP", "Lock medallions (Legion)", "Rare monsters (Corruption)", "Profit (live prices)", "Upkeep (risk map)"], Value = "Atziri Rush (progress)" };
+    public ListNode FarmGoal { get; set; } = new ListNode { Values = ["Atziri Rush (progress)", "Giga Temple (blueprint)", "Smithy farm (Vaal Infusers)", "Balanced temple farm", "Currency & rarity", "Monsters & XP", "Lock medallions (Legion)", "Rare monsters (Corruption)", "Profit (live prices)", "Upkeep (risk map)"], Value = "Atziri Rush (progress)" };
 
     [MenuTab("Planning")]
     [Menu("Atziri Rush Priority", "Road order: Royal Access Chamber, Atziri, then the Architect")]

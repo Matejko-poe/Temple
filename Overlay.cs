@@ -144,7 +144,7 @@ public unsafe partial class Temple
         var grid = panel.GetChildAtIndex(5); if (grid == null) return;
         if (_route.Count == 0) { _hud.Add(($"ROAD: {_phase}no road needed right now", Gray)); return; }
         var allPath = HandIndices(panel, "Path");
-        var pathIdx = PathCardsFor(allPath, (_route[0].X, _route[0].Y)); int paths = pathIdx.Count; bool auto = Settings.AutoMode;
+        var pathIdx = _routeBlocked ? new List<int>() : PathCardsFor(allPath, (_route[0].X, _route[0].Y)); int paths = Math.Min(pathIdx.Count, 1); bool auto = Settings.AutoMode;
         _autoRouteActive = paths > 0;
         float pu = Pulse(260);
 
@@ -179,10 +179,9 @@ public unsafe partial class Temple
         {
             var pr = pathRects[0]; Arrow(new Vector2(pr.X + pr.Width, pr.Y + pr.Height / 2), firstC.Value, Green);
         }
-        int nowCount = Math.Min(Math.Max(paths, 1), _route.Count);
-        _hud.Add(($"ROAD -> {string.Join(" + ", _targets.Select(q => $"{q.name} ({q.x},{q.y}): {_route.Count(r => r.Target == q.name)}"))} Path tiles to go", Green));
-        _hud.Add(($"Place {(paths > 0 ? paths : 0)} Path card(s) now on A1..A{nowCount}. A1: {_route[0].Text}", Color.White));
-        if (paths == 0) _hud.Add((allPath.Count == 0 ? "No Path card in hand - use the rooms plan below." : "No Path card in hand fits A1 (checked with the game's legal cells).", Gray));
+        _hud.Add((Giga ? $"ROAD -> snake / bait road: {_route.Count} Path tiles to go" : !RoadGoal ? $"PATHS -> {_route.Count} planned Path tiles to go" : $"ROAD -> {string.Join(" + ", _targets.Select(q => $"{q.name} ({q.x},{q.y}): {_route.Count(r => r.Target == q.name)}"))} Path tiles to go", Green));
+        if (paths > 0) _hud.Add(($"Place ONE Path on A1 ({_route[0].X},{_route[0].Y}), then analyse again. A1: {_route[0].Text}", Color.White));
+        if (paths == 0) _hud.Add((allPath.Count == 0 ? "No Path card in hand - use the rooms plan below." : "DO NOT place a Path now: no card in hand is accepted on the planned road. Place rooms or reroll.", allPath.Count == 0 ? Gray : Gold));
         else if (allPath.Count > 1) _hud.Add((PathProbeValid ? $"Use Path card #{pathIdx[0] + 1} from the left (the game accepts it on A1)." : "Several Path cards: press 'ANALYZE PATHS' to see which one fits A1.", PathProbeValid ? Green : Gray));
     }
 
@@ -303,7 +302,7 @@ public unsafe partial class Temple
     // and their legal cells have not been analysed for the current board (the result is stale after every change).
     private void DrawPathButton(Element panel, float s)
     {
-        bool need = Settings.ShowArchitectRoute && PathCardsInHand(panel) > 0 && !PathProbeValid;
+        bool need = Settings.ShowArchitectRoute && PathCardsInHand(panel) > 0 && !AllPathKnown(panel);
         if (need)
         {
             float p = 0.5f + 0.5f * (float)Math.Sin(Environment.TickCount64 / 180.0);
@@ -313,7 +312,7 @@ public unsafe partial class Temple
         }
         bool click = ImGui.Button("ANALYZE PATHS");
         if (need) ImGui.PopStyleColor(3);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Checks which cells the game accepts for each Path card in your hand, so the road suggestion uses a card that really fits. Run it after every change to the board or hand.");
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Checks which cells the game accepts for each Path card in your hand, so the road suggestion uses a card that really fits. Selecting a Path card yourself does the same for that card.");
         if (click) StartPathProbe();
     }
 
