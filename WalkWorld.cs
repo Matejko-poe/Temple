@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Color = System.Drawing.Color;
+using ExileCore2;
 using ExileCore2.PoEMemory.Components;
 using ExileCore2.Shared.Enums;
 using GameOffsets2.Native;
@@ -23,7 +24,7 @@ public partial class Temple
     private const float CellPitch = 230f;
     private float _wOriginX = 517f, _wOriginY = 1897f; private int _wIconsOk, _wIconsBad;
     private readonly Dictionary<(int, int), (string type, float x, float y)> _wIcons = new();
-    private bool _inTemple; private uint _wHash; private (int x, int y)? _playerCell; private long _wTickAt, _wIconAt, _wDoneAt; private bool _wTextWas;
+    private bool _inTemple, _skipWas; private uint _wHash; private (int x, int y)? _playerCell; private long _wTickAt, _wIconAt, _wDoneAt; private bool _wTextWas;
 
     private Vector2 CellToGrid((int x, int y) c) => new(_wOriginX + CellPitch * c.x, _wOriginY - CellPitch * c.y);
     private (int x, int y) GridToCell(Vector2 g) => ((int)MathF.Round((g.X - _wOriginX) / CellPitch), (int)MathF.Round((_wOriginY - g.Y) / CellPitch));
@@ -34,18 +35,23 @@ public partial class Temple
     {
         try
         {
+            bool skip = _inTemple && Input.IsKeyDown(Settings.SkipRoomKey.Value);
+            if (skip && !_skipWas) { WalkDone(); SlWrite("room_skipped", new JObject { ["walked"] = _walked.Count }); }
+            _skipWas = skip;
             if (Environment.TickCount64 - _wTickAt >= 200)
             {
                 _wTickAt = Environment.TickCount64;
                 var area = GameController.Area?.CurrentArea; var name = area?.Name ?? "";
                 _inTemple = name.Contains("Atziri's Temple", StringComparison.OrdinalIgnoreCase); // not the campaign temples
                 if (!_inTemple) { _playerCell = null; _wTextWas = false; StopRadar(); return; }
-                if (area.Hash != _wHash) { _wHash = area.Hash; WalkReset(); _wIcons.Clear(); _wIconsOk = _wIconsBad = 0; _wOriginX = 517f; _wOriginY = 1897f; } // a new temple instance; re-entering the same one keeps the marks
+                if (area.Hash != _wHash) { _wHash = area.Hash; WalkReset(); _wIcons.Clear(); _wIconsOk = _wIconsBad = 0; _wOriginX = 517f; _wOriginY = 1897f; _walkedSaved = ""; LoadWalked(); } // a new temple instance; re-entering the same one keeps the marks
                 var pl = GameController.Player; if (pl == null) return;
                 var pc = GridToCell(pl.GridPos); _playerCell = RoomAt(pc) ? pc : null;
                 if (Environment.TickCount64 - _wIconAt > 1500) { _wIconAt = Environment.TickCount64; CheckIcons(); }
                 WatchRoomCompleted();
                 MarkEnteredReward(pl.GridPos);
+                MarkEmptyRoom(pl.GridPos);
+                SaveWalked();
             }
             if (_inTemple && !consoleOpen && Settings.ShowWalkRoute && Settings.WalkRouteOnMap) DrawWalkOnMap(); else StopRadar();
         }
@@ -180,7 +186,7 @@ public partial class Temple
         {
             var c = _walkOrder[i]; if (!large && i > 1) continue; bool atz = c == (8, 4) && i == _walkOrder.Count - 1;
             _roomIds.TryGetValue(c, out var id);
-            Tag(atz ? "ATZIRI" : i == 1 ? $"NEXT: {TemplePlanner.ShortName(id)}{(CostsRoom(c) ? " - its device costs the room" : "")}" : i.ToString(), M(CellToGrid(c)), Color.Black, i == 1 ? Color.FromArgb(235, 255, 215, 0) : Color.FromArgb(200, 120, 255, 150));
+            Tag(atz ? "ATZIRI" : i == 1 ? $"NEXT: {RoomLabel(c, id)}{(CostsRoom(c) ? " - its device costs the room" : "")}" : i.ToString(), M(CellToGrid(c)), Color.Black, i == 1 ? Color.FromArgb(235, 255, 215, 0) : Color.FromArgb(200, 120, 255, 150));
         }
         void Tag(string t, Vector2 at, Color fg, Color bg) { var sz = Graphics.MeasureText(t); Graphics.DrawTextWithBackground(t, at - sz / 2, fg, bg); }
     }

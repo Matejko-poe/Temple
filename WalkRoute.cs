@@ -110,6 +110,12 @@ public partial class Temple
 
     // Marks the next stop of the route as visited (the route is recomputed from there) / undoes the last mark / forgets all marks.
     private void WalkDone() { ComputeWalk(); if (_walkOrder.Count >= 2 && WalkTarget(_roomIds.TryGetValue(_walkOrder[1], out var id) ? id : null)) { _walked.Add(_walkOrder[1]); _walkKey = ""; } }
+    // Two rooms of one kind look alike on the map: say that the next one is not the one already finished.
+    private string RoomLabel((int x, int y) c, string id)
+    {
+        var name = TemplePlanner.ShortName(id);
+        return _walked.Any(w => w != c && _roomIds.TryGetValue(w, out var o) && o == id) ? $"the OTHER {name} (one is already done)" : name;
+    }
     private void WalkUndo() { if (_walked.Count > 0) { _walked.RemoveAt(_walked.Count - 1); _walkKey = ""; } }
     private void WalkReset() { _walked.Clear(); _walkKey = ""; }
 }

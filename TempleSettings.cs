@@ -31,6 +31,8 @@ public class TempleSettings : ISettings
 
     [Menu("Walk Route on the map", "Inside the temple, draws the route to the remaining rooms on the minimap and the large map. With the Radar plugin enabled the way to the next room follows the real corridors. Open the Temple Console once after a HUD reload so the plugin knows the board")]
     public ToggleNode WalkRouteOnMap { get; set; } = new ToggleNode(true);
+    [Menu("Skip the next room", "Marks the NEXT room of the walk route as done: use it when the game did not report a finished room.")]
+    public HotkeyNode SkipRoomKey { get; set; } = new HotkeyNode(System.Windows.Forms.Keys.F8);
 
     // ---- Planning ----
     [MenuTab("Planning")]
