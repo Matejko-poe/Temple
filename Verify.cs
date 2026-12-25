@@ -29,9 +29,10 @@ public unsafe partial class Temple
     // Which cells the game marks legal for each Path card in the hand (hand index -> cells). The shape of a Path card is not
     // stored anywhere readable, but its legal set is: use it to choose the card that fits the next road tile.
     private readonly Dictionary<int, HashSet<(int, int)>> _pathLegal = new(); private string _pathKey = "";
-    private bool PathProbeValid => _pathLegal.Count > 0 && _pathKey == _plannerHash;
+    private bool PathProbeValid => _pathLegal.Count > 0 && _pathKey == _plannerBaseKey;
     private List<int> PathCardsFor(List<int> idx, (int, int) cell) =>
-        PathProbeValid ? idx.Where(i => !_pathLegal.TryGetValue(i, out var s) || s.Contains(cell)).OrderByDescending(i => _pathLegal.ContainsKey(i)).ToList() : idx;
+        PathProbeValid ? idx.Where(i => !_pathLegal.TryGetValue(i, out var s) || s.Contains(cell)).OrderByDescending(i => _pathLegal.ContainsKey(i))
+            .ThenByDescending(i => RoadAfter(i, cell)).ThenBy(i => _pathDoors.TryGetValue(i, out var d) ? DoorCount(d) : 9).ToList() : idx; // the card that lets the others continue the road; then the least flexible one
     private bool AllPathKnown(Element panel) => PathProbeValid && HandIndices(panel, "Path").All(_pathLegal.ContainsKey);
 
 
@@ -101,10 +102,10 @@ public unsafe partial class Temple
     private readonly Dictionary<string, HashSet<(int, int)>> _gameLegal = new(); private string _gameKey = "";
     // Passive learning: whenever a hand card is selected in the game (by you or by auto-place), the green cells the game shows for it are stored, so the
     // planner's first move is checked against the game without a scan.
-    private int _learnSel = -2; private string _learnKey = ""; private long _learnAt;
+    private int _learnSel = -2; private string _learnKey = "", _roomSeenKey = ""; private long _learnAt, _roomSeenAt; private HashSet<(int, int)> _roomSeen;
     private void LearnSelection(Element panel)
     {
-        if (Environment.TickCount64 - _learnAt < 250) return; _learnAt = Environment.TickCount64;
+        if (Environment.TickCount64 - _learnAt < 100) return; _learnAt = Environment.TickCount64;
         try
         {
             int sel = SelectedCardIndex(panel);
@@ -113,6 +114,8 @@ public unsafe partial class Temple
             if (HandIndices(panel, "Path").Contains(sel)) { LearnPath(panel, sel); return; }
             var card = _handCards.FirstOrDefault(c => c.MedSlot < 0 && c.HandIndex == sel); if (card == null || card.Room == "Path") return;
             var key = _plannerBaseKey + "|" + sel; if (key == _learnKey) return; // the hand, board and selection are unchanged
+            if (key != _roomSeenKey) { _roomSeenKey = key; _roomSeenAt = Environment.TickCount64; _roomSeen = null; return; } // the previous card's green cells are still shown for a moment
+            if (Environment.TickCount64 - _roomSeenAt < 300) return;
             var grid = panel.GetChildAtIndex(5); var gs = new HashSet<(int, int)>();
             for (int x = 0; x < 9; x++) for (int y = 0; y < 9; y++)
             {
@@ -120,24 +123,30 @@ public unsafe partial class Temple
                 var tile = grid.GetChildAtIndex(x * 9 + y); if (tile == null) continue;
                 if (GameController.Memory.Read<byte>(tile.Address + OffLegal) == 1 || GameController.Memory.Read<byte>(tile.Address + OffUpg) == 1) gs.Add((x, y));
             }
+            if (_roomSeen == null || !_roomSeen.SetEquals(gs)) { _roomSeen = gs; return; } // two equal readings
+            CheckRoomRules(card.Room, gs);
             _learnKey = key; _gameLegal[card.Room] = gs; _gameKey = _plannerBaseKey; _medVer++;
             CheckSolverRules(card.Room, gs);
         }
         catch { }
     }
 
-    private int _seenPath = -1; private string _seenPathKey = "";
+    // Right after a click the game still shows the green cells of the previously selected card: wait, then accept only two equal readings.
+    private int _seenPath = -1; private string _seenPathKey = ""; private long _seenPathAt; private HashSet<(int, int)> _seenGreen;
     private void LearnPath(Element panel, int sel)
     {
-        var key = _plannerHash + "|" + sel;
-        if (key != _seenPathKey || sel != _seenPath) { _seenPathKey = key; _seenPath = sel; return; } // one pass later the game has drawn the green cells
+        var key = _plannerBaseKey + "|" + sel;
+        if (key != _seenPathKey || sel != _seenPath) { _seenPathKey = key; _seenPath = sel; _seenPathAt = Environment.TickCount64; _seenGreen = null; return; }
+        if (Environment.TickCount64 - _seenPathAt < 300) return;
         var grid = panel.GetChildAtIndex(5); var set = new HashSet<(int, int)>();
         for (int x = 0; x < 9; x++) for (int y = 0; y < 9; y++)
         {
             var tile = grid.GetChildAtIndex(x * 9 + y); if (tile != null && GameController.Memory.Read<byte>(tile.Address + OffLegal) == 1) set.Add((x, y));
         }
+        if (_seenGreen == null || !_seenGreen.SetEquals(set)) { _seenGreen = set; return; }
         if (set.Count == 0) return;
-        if (_pathKey != _plannerHash) { _pathLegal.Clear(); _pathKey = _plannerHash; }
+        if (_pathKey != _plannerBaseKey) { _pathLegal.Clear(); _pathKey = _plannerBaseKey; }
+        CheckShape(sel, set);
         _pathLegal[sel] = set; _routeTime = DateTime.MinValue;
     }
 
@@ -167,16 +176,8 @@ public unsafe partial class Temple
     }
 
 
-    // ---- pre-flight: before auto-place verify everything with the game itself, then run ----
+    // ---- queue of scan phases (SCAN ALL, an optional check) ----
     private readonly Queue<Action> _pre = new(); private readonly List<string> _preLog = new(); private bool _preActive;
-    private void PreflightThen(Action go)
-    {
-        if (!Settings.Preflight) { go(); return; }
-        _pre.Clear(); _preLog.Clear(); _preLogged = 0; _vReport.Clear(); _preActive = true;
-        _pre.Enqueue(StartVerify); _pre.Enqueue(StartPathProbe); _pre.Enqueue(StartMedVerify);
-        _pre.Enqueue(go);
-        _autoStatus = "pre-flight: verifying with the game...";
-    }
     // one button: verifies hand cards, Path cards and medallions with the game's green cells
     private int _preLogged;
     // during SCAN ALL the report accumulates (cards, Path cards, medallions); a single scan starts a fresh one
@@ -313,13 +314,15 @@ public unsafe partial class Temple
         {
             var gs = new HashSet<(int, int)>();
             foreach (JObject o in dump) if ((bool?)o["occupied"] == false && ((bool?)o["legal"] == true || (bool?)o["upg"] == true)) gs.Add(((int)o["x"], (int)o["y"]));
+            CheckRoomRules(card.Room, gs);
             _gameLegal[card.Room] = gs; _gameKey = _plannerBaseKey; _medVer++; // the planner replans: its first move must be a cell the game accepts
         }
         if (card.Room == "Path")
         {
             var set = new HashSet<(int, int)>();
             foreach (JObject o in dump) if ((bool?)o["legal"] == true) set.Add(((int)o["x"], (int)o["y"]));
-            _pathLegal[card.HandIndex] = set; _pathKey = _plannerHash;
+            CheckShape(card.HandIndex, set);
+            _pathLegal[card.HandIndex] = set; _pathKey = _plannerBaseKey;
         }
         // Path legality depends on the card's shape, which only the game knows: list its cells, there is nothing to compare
         if (card.Room == "Path") { _vReport.Add(($"Path card #{card.HandIndex + 1}: the game accepts {gameN} cell(s)", System.Drawing.Color.LightGreen)); return; }

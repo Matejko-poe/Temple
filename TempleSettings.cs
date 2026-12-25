@@ -31,6 +31,8 @@ public class TempleSettings : ISettings
 
     [Menu("Walk Route on the map", "Inside the temple, draws the route to the remaining rooms on the minimap and the large map. With the Radar plugin enabled the way to the next room follows the real corridors. Open the Temple Console once after a HUD reload so the plugin knows the board")]
     public ToggleNode WalkRouteOnMap { get; set; } = new ToggleNode(true);
+    [Menu("Paths to monsters", "In an unfinished temple room, draws a walking path on the map to every living monster in range (red = the nearest one).")]
+    public ToggleNode MonsterPaths { get; set; } = new ToggleNode(true);
     [Menu("Skip the next room", "Marks the NEXT room of the walk route as done: use it when the game did not report a finished room.")]
     public HotkeyNode SkipRoomKey { get; set; } = new HotkeyNode(System.Windows.Forms.Keys.F8);
 
@@ -112,14 +114,6 @@ public class TempleSettings : ISettings
     [MenuTab("Planning")]
     [Menu("Road first: no rooms until the road is done", "Atziri goal: while the Path road to the Royal Access Chamber / Atziri is unfinished, plan and place NO rooms. Only the straightest, shortest road is built; rooms come afterwards around it.")]
     public ToggleNode RoadFirstOnly { get; set; } = new ToggleNode(true);
-
-    [MenuTab("Planning")]
-    [Menu("Pre-flight before auto-place", "Before placing: checks every hand card, Path card and medallion against the cells the game itself highlights, then places only on cells the game accepts")]
-    public ToggleNode Preflight { get; set; } = new ToggleNode(true);
-
-    [MenuTab("Planning")]
-    [Menu("Auto re-scan Path cards", "During auto-place, re-scans the Path cards by itself after each placed Path (the old scan is stale after every change)")]
-    public ToggleNode AutoPathProbe { get; set; } = new ToggleNode(true);
 
     // ---- Logs ----
     [MenuTab("Logs")]

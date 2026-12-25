@@ -15,7 +15,7 @@ namespace Temple;
 // It never presses RUN TEMPLE. Stops on: the stop key, a failed step, the console closing, the game losing focus is a pause.
 public unsafe partial class Temple
 {
-    private enum AP { Idle, MoveSrc, DownSrc, UpSrc, MoveCell, DownCell, UpCell, Wait, Cool }
+    private enum AP { Idle, MoveSrc, DownSrc, UpSrc, Check, MoveCell, DownCell, UpCell, Wait, Cool }
     private class AutoStep { public string Kind, Name; public Vector2 Src, Cell; public int X, Y, PathTry; public RectangleF SrcR, CellR; public bool FromMed; public int CardIdx = -1; public int MedBefore; public string CellBefore; }
 
     private bool _autoRun; private int _autoLeft; private AP _ap = AP.Idle; private long _apAt, _apDeadline;
@@ -28,7 +28,7 @@ public unsafe partial class Temple
 
     private void StartAuto(bool single)
     {
-        _testKind = null; _probeTries = 0;
+        _testKind = null; _probeTries = 0; _rewardTries = 0;
         _autoRun = true; _autoLeft = single ? 1 : Settings.MaxAutoSteps.Value; _ap = AP.Idle; _cur = null; _pathTry = 0;
         _blockedCells.Clear(); _roadBlocked = null; _autoStatus = single ? "running 1 step" : "running";
     }
@@ -36,6 +36,7 @@ public unsafe partial class Temple
     private void StopAuto(string why)
     {
         if (_ap == AP.DownSrc || _ap == AP.DownCell) { try { Input.LeftUp(); } catch { } } // never leave the button held
+        if (_autoRun) SlWrite("auto_stop", new Newtonsoft.Json.Linq.JObject { ["why"] = why, ["stepsLeft"] = _autoLeft, ["excluded"] = string.Join(" ", _blockedCells) });
         _autoRun = false; _ap = AP.Idle; _cur = null; _autoStatus = why;
     }
 
@@ -110,7 +111,7 @@ public unsafe partial class Temple
                     else
                     {
                         var st = Mk("path", $"A1: Path ({_pathTry + 1}/{pathIdx.Count} cards tried) -> ({k.X},{k.Y})", HandRect(panel, pathIdx[_pathTry]), CellRect(grid, k.X, k.Y), k.X, k.Y, 0, null, _pathTry);
-                        if (st != null) return st;
+                        if (st != null) { st.CardIdx = pathIdx[_pathTry]; return st; }
                     }
                 }
             }
@@ -121,6 +122,7 @@ public unsafe partial class Temple
     private AutoStep NextStep(Element panel)
     {
         var grid = panel.GetChildAtIndex(5); if (grid == null) return null;
+        if (RewardHand(panel).Count > 0 || _inTemple) return RewardStep(panel); // inside the running temple only the Architect's cards can be placed (medallions need an inactive temple)
         bool upkeep = Upkeep;
         bool noCrystals = false; // cards already in hand are placed for free; crystals are only spent to refresh the temple (new cards)
 
@@ -190,8 +192,8 @@ public unsafe partial class Temple
             {
                 case AP.Idle:
                     if (_autoLeft <= 0) { StopAuto("finished (step limit reached)"); return; }
-                    // after every placed Path the old probe is stale: re-scan the Path cards automatically before the next road step
-                    if (Settings.AutoPathProbe && RoadWanted)
+                    // Path cards are read from memory. Only when that fails (offsets moved after a patch) are they scanned by clicking
+                    if (RoadWanted)
                     {
                         if (_verifyRun) { _apAt = now + 200; return; }
                         ComputePlanner(panel);
@@ -205,24 +207,22 @@ public unsafe partial class Temple
                     if (_cur == null) { StopAuto("done"); return; }
                     _autoLeft--; _autoStatus = "step: " + _cur.Name; _ap = AP.MoveSrc; break;
                 case AP.MoveSrc:
-                    if (_cur.CardIdx >= 0 && SelectedCardIndex(panel) == _cur.CardIdx) { _ap = AP.MoveCell; _apAt = Delay(); break; } // already selected: a second click would deselect it
+                    if (_cur.CardIdx >= 0 && SelectedCardIndex(panel) == _cur.CardIdx) { StartAutoCheck(); _ap = AP.Check; break; } // already selected: a second click would deselect it
                     Input.SetCursorPos(Abs(_cur.Src)); _ap = AP.DownSrc; _apAt = Delay(); break;
                 case AP.DownSrc: Input.LeftDown(); _ap = AP.UpSrc; _apAt = now + 40 + _rng.Next(0, 50); break;
-                case AP.UpSrc: Input.LeftUp(); _ap = AP.MoveCell; _apAt = Delay(); break;
-                case AP.MoveCell:
-                    if (_cur.Kind == "room" && _cur.CardIdx >= 0 && SelectedCardIndex(panel) == _cur.CardIdx)
+                case AP.UpSrc: Input.LeftUp(); StartAutoCheck(); _ap = AP.Check; break;
+                case AP.Check: // the game's green cells for the selected card, compared with the computed ones (AutoCheck.cs)
                     {
-                        var tile = panel.GetChildAtIndex(5)?.GetChildAtIndex(_cur.X * 9 + _cur.Y);
-                        bool ok1 = tile == null || GameController.Memory.Read<byte>(tile.Address + OffLegal) == 1 || GameController.Memory.Read<byte>(tile.Address + OffUpg) == 1;
-                        if (!ok1) // the game does not accept this cell for the selected card: learn the green cells, replan, no click
-                        {
-                            _blockedCells.Add((_cur.X, _cur.Y)); _learnKey = ""; _learnAt = 0; LearnSelection(panel); _plannerHash = ""; _autoLeft++; _ap = AP.Idle; _apAt = Delay();
-                            _autoStatus = $"({_cur.X},{_cur.Y}) is not green for {_cur.Name.Split(' ')[1]}; replanning"; break;
-                        }
+                        var res = AutoCheck(panel); if (res == null) { _apAt = now + 60; break; }
+                        if (res == true) { _ap = AP.MoveCell; _apAt = now + 30; break; }
+                        _autoStatus = $"({_cur.X},{_cur.Y}) is not green for {_cur.Name}; replanning";
+                        if (_cur.Kind == "reward") { } else if (_cur.Kind == "path") _pathTry = 0 /* its real cells are known now, the list is filtered by them */; else _blockedCells.Add((_cur.X, _cur.Y));
+                        _plannerHash = ""; _ap = AP.Idle; _apAt = Delay(); break; // counts as a step, so refusals cannot loop for ever
                     }
+                case AP.MoveCell:
                     Input.SetCursorPos(Abs(_cur.Cell)); _ap = AP.DownCell; _apAt = Delay(); break;
                 case AP.DownCell: Input.LeftDown(); _ap = AP.UpCell; _apAt = now + 40 + _rng.Next(0, 50); break;
-                case AP.UpCell: Input.LeftUp(); _ap = AP.Wait; _apAt = now + 600; _apDeadline = now + 3200; break;
+                case AP.UpCell: Input.LeftUp(); _ap = AP.Wait; _apAt = now + 300; _apDeadline = now + 3200; break;
                 case AP.Wait:
                     {
                         bool ok;
@@ -234,7 +234,7 @@ public unsafe partial class Temple
                         // failed
                         if (_cur.Kind == "path") { _pathTry++; _ap = AP.Idle; _autoLeft++; _apAt = Delay(); _autoStatus = $"Path card {_pathTry} did not fit, trying the next one"; break; }
                         _blockedCells.Add((_cur.X, _cur.Y)); _plannerHash = "";
-                        StopAuto($"STOPPED: {_cur.Name} was not accepted (cell probably not green / medallion not usable there). The cell is excluded; press the button again to replan");
+_autoStatus = $"{_cur.Name} was not accepted, trying the next step"; _ap = AP.Idle; _apAt = Delay(); // the cell is excluded; counts as a step, so it cannot loop
                         break;
                     }
                 case AP.Cool: _ap = AP.Idle; break;

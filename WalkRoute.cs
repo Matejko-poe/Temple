@@ -27,7 +27,7 @@ public partial class Temple
 
     private void ComputeWalk()
     {
-        _walked.RemoveAll(c => !_roomIds.TryGetValue(c, out var wid) || !WalkTarget(wid)); // a visited room that vanished is dropped
+        if (!_inTemple) _walked.RemoveAll(c => !_roomIds.TryGetValue(c, out var wid) || !WalkTarget(wid)); // a visited room that vanished is dropped
         var key = string.Join(",", _roomIds.OrderBy(k => k.Key).Select(k => $"{k.Key.Item1}{k.Key.Item2}{k.Value}")) + "|" + string.Join(",", _walked) + "|" + string.Join(",", _doomed.OrderBy(c => c)) + "|" + _playerCell;
         if (key == _walkKey) return; _walkKey = key; var oldOrder = _walkOrder; _walkOrder = new(); _walkLegs = new(); _walkLen = 0;
         var doors = TemplePlanner.Doors; if (doors == null) return;
@@ -109,13 +109,13 @@ public partial class Temple
     }
 
     // Marks the next stop of the route as visited (the route is recomputed from there) / undoes the last mark / forgets all marks.
-    private void WalkDone() { ComputeWalk(); if (_walkOrder.Count >= 2 && WalkTarget(_roomIds.TryGetValue(_walkOrder[1], out var id) ? id : null)) { _walked.Add(_walkOrder[1]); _walkKey = ""; } }
+    private void WalkDone() { ComputeWalk(); if (_walkOrder.Count >= 2 && WalkTarget(_roomIds.TryGetValue(_walkOrder[1], out var id) ? id : null)) { _manualDone.Add(_walkOrder[1]); _walked.Add(_walkOrder[1]); _walkKey = ""; } }
     // Two rooms of one kind look alike on the map: say that the next one is not the one already finished.
     private string RoomLabel((int x, int y) c, string id)
     {
         var name = TemplePlanner.ShortName(id);
         return _walked.Any(w => w != c && _roomIds.TryGetValue(w, out var o) && o == id) ? $"the OTHER {name} (one is already done)" : name;
     }
-    private void WalkUndo() { if (_walked.Count > 0) { _walked.RemoveAt(_walked.Count - 1); _walkKey = ""; } }
-    private void WalkReset() { _walked.Clear(); _walkKey = ""; }
+    private void WalkUndo() { if (_walked.Count > 0) { _manualDone.Remove(_walked[^1]); _walked.RemoveAt(_walked.Count - 1); _walkKey = ""; } }
+    private void WalkReset() { _walked.Clear(); _manualDone.Clear(); _walkKey = ""; }
 }

@@ -95,6 +95,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
             if (!(_verifyRun && _clickAt.X >= _winPos.X - 4 && _clickAt.X <= _winPos.X + _winSize.X + 4 && _clickAt.Y >= _winPos.Y - 4 && _clickAt.Y <= _winPos.Y + _winSize.Y + 4))
                 DrawControlWindow(panel);
         }
+        if (panel == null) DrawGroundMedallions();
         SessionLogTick(panel);
         WalkWorldTick(panel != null);
     }
@@ -157,6 +158,8 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         else if (RoadWanted) { DrawRoute(panel); DrawRoadRisk(panel); }
         bool quiet = Settings.AutoMode && _autoRouteActive; // auto mode: finish the road first, nothing else on screen
         if (Settings.ShowMedallionTarget && !quiet) DrawMedallionTarget(panel);
+        if (Settings.ShowMedallionTarget) DrawMedallionDiscard(panel);
+        DrawHoverCells(panel); DrawRewardCards(panel);
         // Atziri Rush: the route is the main task, room plan steps are secondary (shown dim, no pulsing banner)
         if (Settings.UsePlanner && !upkeep) { if (!quiet) DrawPlanner(panel); return; }
     }
@@ -532,6 +535,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         TemplePlanner.RoadBonus = Settings.RoadBonusPct.Value / 100.0;
         TemplePlanner.FirstMove = OracleAllows;
         _plannerBaseKey = Settings.FarmGoal.Value + "|t" + TemplePlanner.MaxTier + "|" + Settings.RoadBonusPct.Value + (Settings.KeepRoadForValuable ? "k" : "") + (Settings.RoadFirstOnly ? "r" : "") + (Settings.UseSurvival ? "s" : "") + "|" + TemplePlanner.OverridesVersion + "|d" + _doomed.Count + "|b" + string.Join(";", _boosted.OrderBy(c => c)) + "|" + hand + "#" + string.Join(",", _roomIds.OrderBy(k => k.Key).Select(k => $"{k.Key}{k.Value}"));
+        LearnShapes(panel);
         var key = _plannerBaseKey + "|m" + _medVer;
         if (key == _plannerHash) return;
         _plannerHash = key; _handCards = cards;
@@ -546,7 +550,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         if (!RoadGoal)
         {
             TemplePlanner.Trunk = new(); _moves = MasterMoves(board, cards, new HashSet<(int, int)>(_blockedCells), MasterPaths());
-            _boost = hasBoost ? TemplePlanner.BestTierBoost(TemplePlanner.Apply(board, _moves), (x, y) => !_boosted.Contains((x, y)) && MedAllowed("boost", x, y)) : null;
+            _boost = hasBoost ? TemplePlanner.BestTierBoost(TemplePlanner.Apply(board, _moves), BoostAllowed) : null;
             _plannerInfo = $"master plan: {_moves.Count} placeable now"; _medNote = ""; return;
         }
         if (RoadWanted)
@@ -566,7 +570,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         bool roadFirst = Settings.RoadFirstOnly && RoadWanted && _route.Any(r => r.Target == "Atziri") && RoadCanProgress(panel); // no Path card in hand = the road cannot progress now, so rooms may be placed (the route cells stay reserved) // only the Atziri road blocks rooms; the Access Chamber / Architect roads wait until the rooms are set // build the simplest road first, rooms only after it is finished
         _moves = roadFirst ? new() : MasterMoves(board, cards, reserved, _route.Select(r => (r.X, r.Y)));
         var after = TemplePlanner.Apply(board, _moves);
-        _boost = hasBoost ? TemplePlanner.BestTierBoost(after, (x, y) => !_boosted.Contains((x, y)) && MedAllowed("boost", x, y)) : null;
+        _boost = hasBoost ? TemplePlanner.BestTierBoost(after, BoostAllowed) : null;
         _plannerInfo = roadFirst ? $"road first: {_route.Count(r => r.Target == "Atziri")} Path tile(s) to Atziri left, rooms wait" : _moves.Count == 0 ? "no placement improves the temple with this hand" : $"{_moves.Count} placements, +{_moves.Sum(m => m.Delta):0} value";
         _medNote = "";
     }

@@ -225,6 +225,17 @@ public static class TemplePlanner
     // ---------- derived state ----------
     public static string[,] Clone(string[,] b) => (string[,])b.Clone();
 
+    static bool SpyWithoutPath(string[,] b, int x, int y)
+    {
+        for (int d = 0; d < 4; d++)
+        {
+            int sx = x + DX[d], sy = y + DY[d]; if (At(b, sx, sy) != "ViperSpymaster") continue;
+            bool path = false; for (int e = 0; e < 4; e++) path |= IsPath(At(b, sx + DX[e], sy + DY[e]));
+            if (!path) return true;
+        }
+        return false;
+    }
+
     /// Garrison next to a Synth Lab -> Transcendent Barracks; next to a Spymaster -> Legion Barracks (Legion + Synth -> TB).
     public static void ApplyConversions(string[,] b)
     {
@@ -462,9 +473,12 @@ public static class TemplePlanner
             int nx = x + DX[d], ny = y + DY[d];
             var nr = At(b, nx, ny);
             if (Empty(nr) || nr == "Architect" || nr == "Atziri" || nr == "AccessChamber") continue;
-            // hard veto: a Synth Lab is refused even with a Path beside it when a neighbour is a Legion Barracks with a Spymaster or a Garrison with an Armoury
-            if (room == "SynthfleshLab" && (nr == "ViperLegionBarracks" && Cnt(b, nx, ny, "ViperSpymaster") >= 1 || nr == "Garrison" && Cnt(b, nx, ny, "Armoury") >= 1)) return false;
+            // hard veto: a Synth Lab is refused even with a Path beside it when a neighbour is a Garrison with an Armoury, or a Legion Barracks holding a
+            // Spymaster that has no Path of its own: the barracks would turn Transcendent, and a Spymaster cannot be attached to that
+            if (room == "SynthfleshLab" && nr == "Garrison" && Cnt(b, nx, ny, "Armoury") >= 1) return false;
+            if (room == "SynthfleshLab" && nr == "ViperLegionBarracks" && Cnt(b, nx, ny, "ViperSpymaster") >= 1) { if (SpyWithoutPath(b, nx, ny)) return false; valid = true; continue; }
             if (!CanTouch(room, nr) || SolverRules.NoSupport(b, room, nx, ny)) continue;
+            if (room == "ViperSpymaster" && nr == "TranscendentBarracks") continue; // the two work together, but a Spymaster cannot be attached there (refused 3 of 3)
             // Generator only attaches through an OPEN DOOR of the neighbour (verified: game rejects Path-adjacent cells whose Path has no door facing them)
             if (room == "Generator" && Doors != null && Doors.TryGetValue((nx, ny), out var dr) && dr.Count > 0 && !dr.Contains((-DX[d], -DY[d]))) continue;
             // other rooms: a ROOM neighbour (not a Path) must have a door facing the cell (the game rejects such cells)

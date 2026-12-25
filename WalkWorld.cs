@@ -44,18 +44,36 @@ public partial class Temple
                 var area = GameController.Area?.CurrentArea; var name = area?.Name ?? "";
                 _inTemple = name.Contains("Atziri's Temple", StringComparison.OrdinalIgnoreCase); // not the campaign temples
                 if (!_inTemple) { _playerCell = null; _wTextWas = false; StopRadar(); return; }
-                if (area.Hash != _wHash) { _wHash = area.Hash; WalkReset(); _wIcons.Clear(); _wIconsOk = _wIconsBad = 0; _wOriginX = 517f; _wOriginY = 1897f; _walkedSaved = ""; LoadWalked(); } // a new temple instance; re-entering the same one keeps the marks
+                if (area.Hash != _wHash) { _wHash = area.Hash; WalkReset(); _roomFlags.Clear(); ClearMobs(); _wIcons.Clear(); _wIconsOk = _wIconsBad = 0; _wOriginX = 517f; _wOriginY = 1897f; _walkedSaved = ""; LoadWalked(); } // a new temple instance; re-entering the same one keeps the marks
+                if (_roomIds.Count == 0) LoadRoomsFromHiddenConsole(); // plugin started or reloaded inside the temple: the console was never open for it
                 var pl = GameController.Player; if (pl == null) return;
                 var pc = GridToCell(pl.GridPos); _playerCell = RoomAt(pc) ? pc : null;
                 if (Environment.TickCount64 - _wIconAt > 1500) { _wIconAt = Environment.TickCount64; CheckIcons(); }
+                ReadRoomFlags();
                 WatchRoomCompleted();
                 MarkEnteredReward(pl.GridPos);
                 MarkEmptyRoom(pl.GridPos);
+                TickMonsters(pl.GridPos);
                 SaveWalked();
             }
             if (_inTemple && !consoleOpen && Settings.ShowWalkRoute && Settings.WalkRouteOnMap) DrawWalkOnMap(); else StopRadar();
         }
         catch (Exception e) { _slNote = "Walk route error: " + e.Message; }
+    }
+
+    // The Temple Console element stays in the UI tree while it is closed, with the room data of the running temple.
+    private void LoadRoomsFromHiddenConsole() { var e = FindHiddenConsole(); if (e != null) ReloadRoomsIfNeeded(e); }
+
+    private ExileCore2.PoEMemory.Element FindHiddenConsole()
+    {
+        var ui = GameController.IngameState?.IngameUi; if (ui == null) return null;
+        for (int i = 0; i < (int)ui.ChildCount; i++)
+        {
+            var e = ui.GetChildAtIndex(i);
+            if (e == null || e.ChildCount < 10 || e.GetChildAtIndex(2)?.GetChildAtIndex(0)?.Text?.Contains("Temple Console", StringComparison.OrdinalIgnoreCase) != true) continue;
+            return e;
+        }
+        return null;
     }
 
     // The minimap icons of the rooms carry the room type, so they tell whether the lattice origin is right for this instance; if another origin explains
@@ -83,7 +101,9 @@ public partial class Temple
                 foreach (var r in _roomIds.Where(r => Same(i.type, r.Value)))
                 {
                     float ox = i.x - CellPitch * r.Key.Item1, oy = i.y + CellPitch * r.Key.Item2; int sc = Score(ox, oy);
-                    if (sc > best && sc >= 2) { best = sc; bx = ox; by = oy; }
+                    // one icon is enough when the current origin explains none; among equal ones the origin closest to the current one wins (seen: exactly one row off)
+                    float far = Math.Abs(ox - _wOriginX) + Math.Abs(oy - _wOriginY);
+                    if (sc > best || sc == best && best > cur && far < Math.Abs(bx - _wOriginX) + Math.Abs(by - _wOriginY)) { best = sc; bx = ox; by = oy; }
                 }
         bool moved = best > cur; _wOriginX = bx; _wOriginY = by; _wIconsOk = best; _wIconsBad = _wIcons.Count - best;
         if (moved || _wIcons.Count != before) SlWrite("walk_map_check", new JObject { ["icons"] = _wIcons.Count, ["match"] = best, ["originX"] = _wOriginX, ["originY"] = _wOriginY, ["moved"] = moved });
@@ -106,7 +126,7 @@ public partial class Temple
         if (Environment.TickCount64 - _wDoneAt < 4000) return; // the banner and the fallback scan report the same completion
         _wDoneAt = Environment.TickCount64;
         var c = GridToCell(GameController.Player.GridPos); _roomIds.TryGetValue(c, out var id);
-        bool mark = Settings.AutoWalkMark && WorldMapOk && WalkTarget(id);
+        bool mark = Settings.AutoWalkMark && WorldMapOk && WalkTarget(id) && FlagAt(c) == null; // rooms with an icon are marked by the game's own flag
         if (mark) MarkVisited(c);
         SlWrite("room_visited", new JObject { ["x"] = c.x, ["y"] = c.y, ["room"] = id, ["source"] = source, ["marked"] = mark });
     }
@@ -114,7 +134,7 @@ public partial class Temple
     // Reward and biome rooms may not show the banner: they count as visited once the player has stood near their centre.
     private void MarkEnteredReward(Vector2 grid)
     {
-        if (_playerCell is not { } c || !Settings.AutoWalkMark || !WorldMapOk || _walked.Contains(c) || !_roomIds.TryGetValue(c, out var id) || !OneTimeReward(id)) return;
+        if (_playerCell is not { } c || !Settings.AutoWalkMark || !WorldMapOk || _walked.Contains(c) || FlagAt(c) != null || !_roomIds.TryGetValue(c, out var id) || !OneTimeReward(id)) return;
         if (Vector2.Distance(grid, CellToGrid(c)) > 55) return;
         MarkVisited(c); SlWrite("room_visited", new JObject { ["x"] = c.x, ["y"] = c.y, ["room"] = id, ["source"] = "entered", ["marked"] = true });
     }
@@ -162,16 +182,19 @@ public partial class Temple
     {
         if (_roomIds.Count == 0 || !WorldMapOk) { StopRadar(); return; }
         ComputeWalk();
-        if (_walkOrder.Count >= 2) AskRadar(_walkOrder[1]); else StopRadar();
+        if (_walkOrder.Count >= 2 && _walkOrder[1] != _playerCell) AskRadar(_walkOrder[1]); else StopRadar();
         var ui = GameController.IngameState.IngameUi;
         if (ui.Map.VisibleSubMap == VisibleSubMap.None || ui.FullscreenPanels.Any(p => p.IsVisible) || ui.LargePanels.Any(p => p.IsVisible)) return;
         using var clip = Graphics.MapSurfaceClip(VisibleSubMap.Any);
         bool large = ui.Map.VisibleSubMap == VisibleSubMap.Large;
         Vector2 M(Vector2 g) => Graphics.GridToMap(g, g, VisibleSubMap.Any);
         foreach (var w in _walked.Concat(_doomed).Distinct()) if (large && RoomAt(w)) Tag("done", M(CellToGrid(w)), Color.White, Color.FromArgb(170, 80, 80, 80));
+        DrawMonsterPaths(M);
         if (_walkOrder.Count < 2) return;
+        bool here = _playerCell is { } pcell && _walkOrder[1] == pcell; // the next stop is the unfinished room the player stands in
         for (int i = _walkLegs.Count - 1; i >= 0; i--)
         {
+            if (here && i == 0) continue;
             var leg = _walkLegs[i]; bool next = i == 0; var path = next ? _rdPath : null;
             if (path is { Count: > 1 })
             {
@@ -186,7 +209,7 @@ public partial class Temple
         {
             var c = _walkOrder[i]; if (!large && i > 1) continue; bool atz = c == (8, 4) && i == _walkOrder.Count - 1;
             _roomIds.TryGetValue(c, out var id);
-            Tag(atz ? "ATZIRI" : i == 1 ? $"NEXT: {RoomLabel(c, id)}{(CostsRoom(c) ? " - its device costs the room" : "")}" : i.ToString(), M(CellToGrid(c)), Color.Black, i == 1 ? Color.FromArgb(235, 255, 215, 0) : Color.FromArgb(200, 120, 255, 150));
+            Tag(atz ? "ATZIRI" : i == 1 && here ? $"CLEAR THIS ROOM: {(_mobs.Count > 0 ? _mobs.Count + " monsters in range" : "no monsters in range")}" : i == 1 ? $"NEXT: {RoomLabel(c, id)}{(CostsRoom(c) ? " - its device costs the room" : "")}" : i.ToString(), M(CellToGrid(c)), Color.Black, i == 1 ? Color.FromArgb(235, 255, 215, 0) : Color.FromArgb(200, 120, 255, 150));
         }
         void Tag(string t, Vector2 at, Color fg, Color bg) { var sz = Graphics.MeasureText(t); Graphics.DrawTextWithBackground(t, at - sz / 2, fg, bg); }
     }

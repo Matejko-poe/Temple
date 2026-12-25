@@ -14,12 +14,13 @@ public static class SolverRules
     public static readonly Rule Alternating = new() { Name = "fourth room of an alternating Smithy/Golem or Garrison/Armoury chain" };
     public static readonly Rule SpyFromLegion = new() { Name = "Spymaster cannot grow from a Legion Barracks" };
     public static readonly Rule SpyCommanderChain = new() { Name = "no Spymaster beside a Garrison whose chain has a Commander" };
-    public static readonly Rule[] All = { Alternating, SpyFromLegion, SpyCommanderChain };
+    // SpyCommanderChain is out: the game accepted a Spymaster beside such a Garrison 2 of 2 times (with a Path next to it)
+    public static readonly Rule[] All = { Alternating, SpyFromLegion };
 
     private static Rule _only; private static bool _off; // used by Check to evaluate the rules one at a time
     // Giga Temple follows a fixed blueprint that some of these rules would forbid: it suspends them and relies on the green cells alone.
     public static bool Suspended;
-    private static bool Active(Rule r) => !_off && (_only == null ? r.On && !Suspended : _only == r);
+    private static bool Active(Rule r) => r != SpyCommanderChain && !_off && (_only == null ? r.On && !Suspended : _only == r);
 
     private static readonly (int x, int y)[] D = { (-1, 0), (1, 0), (0, -1), (0, 1) };
     private static IEnumerable<(int x, int y)> Near(string[,] b, int x, int y)

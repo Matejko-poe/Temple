@@ -86,11 +86,13 @@ public partial class Temple
             work[x, y] = card.Room; left.Remove(card);
             _moves.Add(new TemplePlanner.Move { Card = card, X = x, Y = y, Delta = 1, Why = "bait: meant to be lost at a close" });
         }
+        // what is still left: cells outside the blueprint (GigaExtras.cs)
+        _moves.AddRange(GigaExtras.Plan(work, left, (x, y) => _blockedCells.Contains((x, y)) || OccupantAt(x, y) != null));
         // tier medallion: the placed room furthest below its blueprint tier
         _boost = null;
         if (hasBoost)
         {
-            var best = targets.Where(t => Fits(OccupantAt(t.x, t.y), t.room) && !_boosted.Contains((t.x, t.y)) && MedAllowed("boost", t.x, t.y)
+            var best = targets.Where(t => Fits(OccupantAt(t.x, t.y), t.room) && BoostAllowed(t.x, t.y)
                                           && _tiers.TryGetValue((t.x, t.y), out var have) && have < t.tier)
                               .OrderByDescending(t => t.tier - _tiers[(t.x, t.y)]).ThenByDescending(t => t.tier).FirstOrDefault();
             if (best.room != null) _boost = (best.x, best.y, 1, best.room);

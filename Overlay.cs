@@ -146,6 +146,13 @@ public unsafe partial class Temple
         var allPath = HandIndices(panel, "Path");
         var pathIdx = _routeBlocked ? new List<int>() : PathCardsFor(allPath, (_route[0].X, _route[0].Y)); int paths = Math.Min(pathIdx.Count, 1); bool auto = Settings.AutoMode;
         _autoRouteActive = paths > 0;
+        // Live: a Path card you select in the game is answered at once - its green cells are read and the planned tile it can take is shown.
+        // Cards are named A/B/C top to bottom as they sit in the hand, so several Path cards can be told apart.
+        string Name(int h) => "PATH " + (char)('A' + Math.Max(0, allPath.IndexOf(h)));
+        int sel = SelectedCardIndex(panel); bool selPath = allPath.Contains(sel);
+        bool selKnown = selPath && PathProbeValid && _pathLegal.ContainsKey(sel);
+        int focus = selKnown ? _route.FindIndex(q => _pathLegal[sel].Contains((q.X, q.Y))) : paths > 0 ? 0 : -1;
+        int card = selKnown ? (focus >= 0 ? sel : -1) : paths > 0 ? pathIdx[0] : -1;
         float pu = Pulse(260);
 
         foreach (var tg in _targets)
@@ -155,34 +162,45 @@ public unsafe partial class Temple
             if (tr == null) continue;
             var r = tr.Value; DiaFill(r, 1, Red, 40, Red, 4); Tag(Ctr(r) + new Vector2(0, -26 * _s), $"TARGET: {tg.name}", Red, Dark, 17f);
         }
-        var pathRects = pathIdx.Select(i => HandRect(panel, i)).Where(r => r != null).Select(r => r.Value).ToList();
-        foreach (var pr in pathRects) { FrameRect(pr, Green, "P"); SourceTag(pr, false, $"Path -> A1..A{Math.Max(1, Math.Min(paths, _route.Count))}", Color.Black, Green); }
+        foreach (var h in allPath)
+        {
+            var hr = HandRect(panel, h); if (hr == null) continue;
+            bool known = PathProbeValid && _pathLegal.ContainsKey(h);
+            int at = known ? _route.FindIndex(q => _pathLegal[h].Contains((q.X, q.Y))) : -1;
+            string info = !known ? "click to check" : at >= 0 ? $"fits A{at + 1}" : "not for this road";
+            if (h == card) FrameRect(hr.Value, Green, "P");
+            SourceTag(hr.Value, false, $"{Name(h)}: {info}", Color.Black, h == card ? Green : at >= 0 ? Gold : Gray);
+        }
+        var cardRect = card >= 0 ? HandRect(panel, card) : null;
 
-        int limit = auto ? Math.Max(paths, 1) : _route.Count;
+        int limit = auto ? Math.Max(focus + 1, 1) : _route.Count;
         Vector2? firstC = null;
         for (int i = 0; i < Math.Min(limit, _route.Count); i++)
         {
             var k = _route[i]; var rr = CellRect(grid, k.X, k.Y); if (rr == null) continue; var r = rr.Value;
-            bool now = i < paths; var c = Ctr(r); if (i == 0) firstC = c;
+            bool now = i == focus; var c = Ctr(r); if (now) firstC = c;
+            var sides = now && card >= 0 && _pathDoors.TryGetValue(card, out var cd) ? DoorSides(cd) : k.Doors; // the real shape of the card that goes here
             DiaFill(r, 3, Green, now ? (int)(70 + 70 * pu) : 28, Green, now ? 5 : 2);
-            if (k.Doors != null)
+            if (sides != null)
             {
                 var p = Dia(r, 3); // L, T, R, B ; door midpoints: L=(L+B), R=(T+R), F=(L+T), B=(R+B)
                 var mids = new Dictionary<string, Vector2> { ["L"] = Mid(p[0], p[3]), ["R"] = Mid(p[1], p[2]), ["F"] = Mid(p[0], p[1]), ["B"] = Mid(p[2], p[3]) };
-                foreach (var d in k.Doors) if (mids.TryGetValue(d, out var m))
+                foreach (var d in sides) if (mids.TryGetValue(d, out var m))
                     { _dl.AddLine(c, m, U(Color.Black, 200), 11f * _s); _dl.AddLine(c, m, U(now ? Color.White : Gray), 6f * _s); }
             }
             Badge(c, $"A{i + 1}", now ? Green : Gray);
-            if (now) Tag(c + new Vector2(0, 34 * _s), ShortShape(k.Doors) + (_targets.Count > 1 ? " >" + k.Target : ""), Green, Dark, 16f);
+            if (now) Tag(c + new Vector2(0, 34 * _s), ShortShape(sides) + (_targets.Count > 1 ? " >" + k.Target : ""), Green, Dark, 16f);
         }
-        if (firstC != null && pathRects.Count > 0)
+        if (firstC != null && cardRect != null)
         {
-            var pr = pathRects[0]; Arrow(new Vector2(pr.X + pr.Width, pr.Y + pr.Height / 2), firstC.Value, Green);
+            var pr = cardRect.Value; if (selKnown) Tag(firstC.Value + new Vector2(0, -34 * _s), $"PUT {Name(sel)} HERE", Green, Dark, 18f); Arrow(new Vector2(pr.X + pr.Width, pr.Y + pr.Height / 2), firstC.Value, Green);
         }
         _hud.Add((Giga ? $"ROAD -> snake / bait road: {_route.Count} Path tiles to go" : !RoadGoal ? $"PATHS -> {_route.Count} planned Path tiles to go" : $"ROAD -> {string.Join(" + ", _targets.Select(q => $"{q.name} ({q.x},{q.y}): {_route.Count(r => r.Target == q.name)}"))} Path tiles to go", Green));
-        if (paths > 0) _hud.Add(($"Place ONE Path on A1 ({_route[0].X},{_route[0].Y}), then analyse again. A1: {_route[0].Text}", Color.White));
-        if (paths == 0) _hud.Add((allPath.Count == 0 ? "No Path card in hand - use the rooms plan below." : "DO NOT place a Path now: no card in hand is accepted on the planned road. Place rooms or reroll.", allPath.Count == 0 ? Gray : Gold));
-        else if (allPath.Count > 1) _hud.Add((PathProbeValid ? $"Use Path card #{pathIdx[0] + 1} from the left (the game accepts it on A1)." : "Several Path cards: press 'ANALYZE PATHS' to see which one fits A1.", PathProbeValid ? Green : Gray));
+        if (card >= 0 && !(PathProbeValid && _pathLegal.ContainsKey(card))) _hud.Add(($"A{focus + 1} is NOT checked yet - click a PATH card (or ANALYZE PATHS) before placing.", Gold));
+        else if (card >= 0) _hud.Add(($"Put {Name(card)} on A{focus + 1} ({_route[focus].X},{_route[focus].Y}), one Path at a time. A{focus + 1}: {_route[focus].Text}", Color.White));
+        else if (selKnown) _hud.Add(($"{Name(sel)} does not fit any planned tile - try another Path card.", Gold));
+        else if (paths == 0) _hud.Add((allPath.Count == 0 ? "No Path card in hand - use the rooms plan below." : "DO NOT place a Path now: no card in hand is accepted on the planned road. Place rooms or reroll.", allPath.Count == 0 ? Gray : Gold));
+        if (allPath.Count > 1 && !PathProbeValid) _hud.Add(("Several Path cards: click one (or press ANALYZE PATHS) to see where it fits.", Gray));
     }
 
     // ---------- lock medallion (Juatalotli) ----------
@@ -338,9 +356,6 @@ public unsafe partial class Temple
         ImGui.PushFont(ImGui.GetFont(), 15f * s);
         bool on = Settings.ShowGuide.Value;
         if (ImGui.Checkbox("OVERLAY ON", ref on)) Settings.ShowGuide.Value = on;
-        ImGui.SameLine(0, 18 * s);
-        bool auto = Settings.AutoMode.Value;
-        if (ImGui.Checkbox("AUTO MODE (one step at a time)", ref auto)) Settings.AutoMode.Value = auto;
         {   // farm goal selector + how the current board scores under every goal
             ImGui.SetNextItemWidth(260 * s);
             if (ImGui.BeginCombo("Farm goal", Settings.FarmGoal.Value))
@@ -348,6 +363,61 @@ public unsafe partial class Temple
                 foreach (var g in TemplePlanner.Goals)
                     if (ImGui.Selectable(g, g == Settings.FarmGoal.Value)) { Settings.FarmGoal.Value = g; _plannerTick = DateTime.MinValue; }
                 ImGui.EndCombo();
+            }
+        }
+        ImGui.Separator();
+        // one button does everything: road, rooms, tier and lock medallions. No scan: the legal cells are computed from the board and the cards.
+        if (_autoRun || _verifyRun || _preActive)
+        {
+            if (ImGui.Button("STOP", new Vector2(260 * s, 34 * s)))
+            {
+                if (_verifyRun || _preActive) { _pre.Clear(); _preActive = false; StopVerify("Scan stopped (button)", Color.Orange); }
+                if (_autoRun) StopAuto("stopped (button)");
+            }
+        }
+        else if (ImGui.Button("AUTO-PLACE", new Vector2(260 * s, 34 * s)) && !AskForExtraCard()) StartAuto(false);
+        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + 420 * s); // under the buttons, wrapped - never widens the window
+        ImGui.TextColored(V4(_autoRun ? Gold : Gray), $"{_autoStatus}  [stop: {Settings.StopKey.Value}]");
+        ImGui.PopTextWrapPos();
+        { var (ct, cc) = ChecksLine(); ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + 560 * s); ImGui.TextColored(V4(cc), ct); ImGui.PopTextWrapPos(); }
+        ImGui.Separator();
+        if (_vReport.Count > 0)
+        {
+            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + 560 * s);
+            foreach (var (t, c) in _vReport) ImGui.TextColored(V4(Color.FromArgb(c.A, c.R, c.G, c.B)), t);
+            ImGui.PopTextWrapPos(); ImGui.Separator();
+        }
+        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + 560 * s);
+        if (!on) ImGui.TextColored(V4(Gray), "Overlay is off.");
+        else foreach (var (t, c) in _hud) ImGui.TextColored(V4(c), t);
+        ImGui.PopTextWrapPos();
+        ImGui.Separator();
+        if (ImGui.CollapsingHeader("Options and checks"))
+        {
+            if (!_autoRun && !_verifyRun && !_preActive)
+            {
+                if (ImGui.Button("1 step")) StartAuto(true);
+                ImGui.SameLine(0, 10 * s); if (ImGui.Button("SCAN ALL")) ScanAll();
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Optional check: clicks every card and compares the computed cells with the green cells of the game. The plan does not need it.");
+                ImGui.SameLine(0, 10 * s); DrawPathButton(panel, s);
+            }
+            bool auto = Settings.AutoMode.Value;
+            if (ImGui.Checkbox("AUTO MODE (one step at a time)", ref auto)) Settings.AutoMode.Value = auto;
+            bool rt = Settings.ShowArchitectRoute.Value; if (ImGui.Checkbox("Road", ref rt)) Settings.ShowArchitectRoute.Value = rt;
+            ImGui.SameLine(0, 14 * s);
+            bool pl = Settings.UsePlanner.Value; if (ImGui.Checkbox("Rooms plan", ref pl)) Settings.UsePlanner.Value = pl;
+            ImGui.SameLine(0, 14 * s);
+            bool md = Settings.ShowMedallionTarget.Value; if (ImGui.Checkbox("Medallions", ref md)) Settings.ShowMedallionTarget.Value = md;
+            ImGui.SameLine(0, 14 * s);
+            bool gr = Settings.ShowGrid.Value; if (ImGui.Checkbox("Grid", ref gr)) Settings.ShowGrid.Value = gr;
+            ImGui.SameLine(0, 14 * s);
+            bool wr = Settings.ShowWalkRoute.Value; if (ImGui.Checkbox("Walk", ref wr)) Settings.ShowWalkRoute.Value = wr;
+            if (Settings.ShowWalkRoute.Value)
+            {
+                ImGui.SameLine(0, 8 * s); if (ImGui.SmallButton("done")) WalkDone();
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Mark the next stop of the walk route as visited (it greys out and the route continues from there)");
+                ImGui.SameLine(0, 4 * s); if (ImGui.SmallButton("undo")) WalkUndo();
+                ImGui.SameLine(0, 4 * s); if (ImGui.SmallButton("reset")) WalkReset();
             }
             if (Environment.TickCount64 - _scoreAt > 700)
             {
@@ -361,51 +431,6 @@ public unsafe partial class Temple
             if (_runStart != null && Environment.TickCount64 - _runLiveAt > 2000) { _runLiveAt = Environment.TickCount64; var bb = BackpackEx(); if (bb >= 0) _runLive = bb - _runStartEx; }
             if (_runNote != "") ImGui.TextColored(V4(Gray), _runNote);
         }
-        bool rt = Settings.ShowArchitectRoute.Value; if (ImGui.Checkbox("Road", ref rt)) Settings.ShowArchitectRoute.Value = rt;
-        ImGui.SameLine(0, 14 * s);
-        bool pl = Settings.UsePlanner.Value; if (ImGui.Checkbox("Rooms plan", ref pl)) Settings.UsePlanner.Value = pl;
-        ImGui.SameLine(0, 14 * s);
-        bool md = Settings.ShowMedallionTarget.Value; if (ImGui.Checkbox("Medallions", ref md)) Settings.ShowMedallionTarget.Value = md;
-        ImGui.SameLine(0, 14 * s);
-        bool gr = Settings.ShowGrid.Value; if (ImGui.Checkbox("Grid", ref gr)) Settings.ShowGrid.Value = gr;
-        ImGui.SameLine(0, 14 * s);
-        bool wr = Settings.ShowWalkRoute.Value; if (ImGui.Checkbox("Walk", ref wr)) Settings.ShowWalkRoute.Value = wr;
-        if (Settings.ShowWalkRoute.Value)
-        {
-            ImGui.SameLine(0, 8 * s); if (ImGui.SmallButton("done")) WalkDone();
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Mark the next stop of the walk route as visited (it greys out and the route continues from there)");
-            ImGui.SameLine(0, 4 * s); if (ImGui.SmallButton("undo")) WalkUndo();
-            ImGui.SameLine(0, 4 * s); if (ImGui.SmallButton("reset")) WalkReset();
-        }
-        ImGui.Separator();
-        if (!_autoRun)
-        {
-            if (ImGui.Button("AUTO-PLACE: run plan")) PreflightThen(() => StartAuto(false));
-            ImGui.SameLine(0, 10 * s);
-            if (ImGui.Button("1 step")) StartAuto(true);
-            ImGui.SameLine(0, 10 * s);
-            bool asc = Settings.Preflight.Value;
-            if (ImGui.Checkbox("Auto scan", ref asc)) { Settings.Preflight.Value = asc; Settings.AutoPathProbe.Value = asc; }
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("ON: AUTO-PLACE first scans the hand, Path cards and medallions with the game's green cells, and re-scans Path cards after each placed Path.\nOFF: no scanning, placement starts at once (a cell the game refuses is skipped).");
-        }
-        else if (ImGui.Button("STOP")) StopAuto("stopped (button)");
-        ImGui.SameLine(0, 10 * s);
-        if (!_verifyRun && !_preActive) { if (ImGui.Button("SCAN ALL")) ScanAll(); ImGui.SameLine(0, 10 * s); DrawPathButton(panel, s); } else if (ImGui.Button("STOP scan")) { _pre.Clear(); _preActive = false; StopVerify("Scan stopped (button)", Color.Orange); }
-        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + 420 * s); // under the buttons, wrapped - never widens the window
-        ImGui.TextColored(V4(_autoRun ? Gold : Gray), $"{_autoStatus}  [stop: {Settings.StopKey.Value}]");
-        ImGui.PopTextWrapPos();
-        ImGui.Separator();
-        if (_vReport.Count > 0)
-        {
-            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + 560 * s);
-            foreach (var (t, c) in _vReport) ImGui.TextColored(V4(Color.FromArgb(c.A, c.R, c.G, c.B)), t);
-            ImGui.PopTextWrapPos(); ImGui.Separator();
-        }
-        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + 560 * s);
-        if (!on) ImGui.TextColored(V4(Gray), "Overlay is off.");
-        else foreach (var (t, c) in _hud) ImGui.TextColored(V4(c), t);
-        ImGui.PopTextWrapPos();
-        ImGui.Separator();
         if (ImGui.CollapsingHeader("Run log (loot per goal)")) DrawRunStats();
         ImGui.PopFont();
         ImGui.End();

@@ -48,7 +48,7 @@ public partial class Temple
             ["goal"] = Settings.FarmGoal.Value, ["maxRoomTier"] = Settings.MaxRoomTier.Value, ["roadFirst"] = Settings.RoadFirstOnly.Value, ["survival"] = Settings.UseSurvival.Value,
             ["roadBonusPct"] = Settings.RoadBonusPct.Value, ["keepRoadForValuable"] = Settings.KeepRoadForValuable.Value, ["atziriRush"] = Settings.AtziriRush.Value,
             ["planner"] = Settings.UsePlanner.Value, ["autoMode"] = Settings.AutoMode.Value, ["architectRoute"] = Settings.ShowArchitectRoute.Value,
-            ["usePrices"] = Settings.UsePrices.Value, ["priceBlend"] = Settings.PriceBlend.Value, ["preflight"] = Settings.Preflight.Value, ["autoPathProbe"] = Settings.AutoPathProbe.Value,
+            ["usePrices"] = Settings.UsePrices.Value, ["priceBlend"] = Settings.PriceBlend.Value,
             ["clickDelayMs"] = Settings.ClickDelayMs.Value, ["maxAutoSteps"] = Settings.MaxAutoSteps.Value,
         };
         try { if (Settings.WeightOverrides != null && Settings.WeightOverrides.Count > 0) o["weightOverrides"] = JObject.FromObject(Settings.WeightOverrides); } catch { }
