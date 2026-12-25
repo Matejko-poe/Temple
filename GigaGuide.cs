@@ -29,8 +29,8 @@ public partial class Temple
             ($"Start the snake road ({Math.Min(snake, 4)}/4)", snake >= 4 || ringDone, "Place Path cards on the marked cells going down from the Entrance."),
             ($"Bait road on the left ({baitRoad}/{GigaLayout.BaitRoad.Length})", baitRoad == GigaLayout.BaitRoad.Length, "Path cards on the 'bait road' cells. Do this before the temple gets big."),
             ($"Bait rooms ({bait}/{GigaLayout.BaitSlots.Length})", bait == GigaLayout.BaitSlots.Length, "Cards you cannot use in the blueprint go on the 'bait' cells. Refill after every close."),
-            ($"Finish the snake and the Smithy / Golem Works ring ({ringBuilt}/{ring.Count})", ringDone, "Extend the Path snake, fill the right and bottom edge with Smithy and Golem Works while the snake is still beside them."),
-            ($"37-room temple ({coreBuilt}/{core.Count})", coreDone, "Fill the ghost cells. Use tier medallions on rooms marked T1>2 or T2>3."),
+            ($"Finish the snake and the outer ring ({ringBuilt}/{ring.Count})", ringDone, "Extend the Path snake, fill the right and bottom edge with the rooms shown there while the snake is still beside them."),
+            ($"{core.Count}-room temple ({coreBuilt}/{core.Count})", coreDone, "Fill the ghost cells. Use a tier medallion on the room the plugin marks."),
             ($"Clear snake Paths from room cells ({blocked} left)", coreDone && blocked == 0, "Let closes eat them, or use a Sacrifice Room card on them."),
             ($"Expand to the full layout ({fullBuilt}/{full.Count})", fullBuilt == full.Count, "Keep bait full and use Sacrifice Room cards on rooms marked temp."),
         };

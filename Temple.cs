@@ -533,10 +533,10 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
             else if (e.Contains("reroll the Room Cards", StringComparison.OrdinalIgnoreCase) && !e.Contains("Restricted Room", StringComparison.OrdinalIgnoreCase) || e.Contains("reroll the Room Cards", StringComparison.OrdinalIgnoreCase) && e.Contains("available", StringComparison.OrdinalIgnoreCase)) { if (_rerollSlot < 0) _rerollSlot = m.Slot; } // Puhuarte: new hand (more Path cards)
         }
         TemplePlanner.MaxTier = _tiers.Values.Any(v => v >= 4) ? 4 : Settings.MaxRoomTier.Value;
-        TemplePlanner.UseSurvival = Settings.UseSurvival;
+        TemplePlanner.UseSurvival = Settings.UseSurvival; TemplePlanner.DupFactor = Settings.CopyValuePct.Value / 100.0; GigaLayout.Mixed = Settings.GigaMixed;
         TemplePlanner.RoadBonus = Settings.RoadBonusPct.Value / 100.0;
         TemplePlanner.FirstMove = OracleAllows;
-        _plannerBaseKey = Settings.FarmGoal.Value + "|t" + TemplePlanner.MaxTier + "|" + Settings.RoadBonusPct.Value + (Settings.KeepRoadForValuable ? "k" : "") + (Settings.RoadFirstOnly ? "r" : "") + (Settings.UseSurvival ? "s" : "") + "|" + TemplePlanner.OverridesVersion + "|d" + _doomed.Count + "|b" + string.Join(";", _boosted.OrderBy(c => c)) + "|" + hand + "#" + string.Join(",", _roomIds.OrderBy(k => k.Key).Select(k => $"{k.Key}{k.Value}"));
+        _plannerBaseKey = Settings.FarmGoal.Value + "|t" + TemplePlanner.MaxTier + "|" + Settings.RoadBonusPct.Value + (Settings.KeepRoadForValuable ? "k" : "") + (Settings.RoadFirstOnly ? "r" : "") + (Settings.UseSurvival ? "s" : "") + "c" + Settings.CopyValuePct.Value + (Settings.GigaMixed ? "m" : "") + "|" + TemplePlanner.OverridesVersion + "|d" + _doomed.Count + "|b" + string.Join(";", _boosted.OrderBy(c => c)) + "|" + hand + "#" + string.Join(",", _roomIds.OrderBy(k => k.Key).Select(k => $"{k.Key}{k.Value}"));
         LearnShapes(panel);
         var key = _plannerBaseKey + "|m" + _medVer;
         if (key == _plannerHash) return;

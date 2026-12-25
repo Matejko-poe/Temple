@@ -26,7 +26,7 @@ public partial class Temple
             if (room == null) return (effect, 45);
             if (Giga) // the blueprint decides: how many of its cells still need this room
             {
-                int need = GigaLayout.Cells(GigaLayout.Full).Count(c => GigaLayout.At(GigaLayout.Full, c.x, c.y).Item1 == room && OccupantAt(c.x, c.y) != room);
+                int need = GigaLayout.Cells(GigaLayout.Full).Count(c => GigaLayout.Base(c.room) == room && !Fits(OccupantAt(c.x, c.y), c.room));
                 TemplePlanner.CurrentWeights.TryGetValue(room, out var gw);
                 return ("room:" + room, need > 0 ? 30 + Math.Min(need, 10) * 4 : 8 + gw * 0.1); // rooms the blueprint does not use: by general worth
             }
@@ -68,7 +68,7 @@ public partial class Temple
 
     // The closed console is only refreshed by the game when it is opened, so medallions picked up since then are remembered here.
     private readonly List<(string Name, string Effect)> _picked = new();
-    private readonly Dictionary<long, (ExileCore2.PoEMemory.MemoryObjects.Entity item, Vector2 at, string name, string effect)> _lying = new(); private uint _lyingArea;
+    private readonly Dictionary<long, (ExileCore2.PoEMemory.MemoryObjects.Entity item, Vector2 at, string name, string effect, long seen, float dist)> _lying = new(); private uint _lyingArea; private long _labelsRead;
 
     // The game's own answer to "are all medallion slots taken": a quest flag of the character, up to date without opening the console. null = not readable.
     private bool? _medFull; private long _medFullAt; private bool _medFullLogged; private string _medFullNote = "";
@@ -100,9 +100,12 @@ public partial class Temple
         {
             var e = kv.Value.item;
             bool gone = !e.IsValid || (e.GetComponent<ExileCore2.PoEMemory.Components.StateMachine>()?.States?.Any(q => q.Name == "taken" && (int)q.Value != 0) ?? false);
-            if (!gone) continue;
+            // that state changes only now and then; the label however goes away with the medallion (missing in two readings, and you stood beside it at the last
+            // one that had it: when you only walk past, the label is still listed further away)
+            float away = Vector2.Distance(player.GridPos, kv.Value.at); bool byLabel = !gone && _labelsRead - kv.Value.seen >= 900 && kv.Value.dist <= 30;
+            if (!gone && !byLabel) continue;
             _lying.Remove(kv.Key);
-            if (Vector2.Distance(player.GridPos, kv.Value.at) < 60) { _picked.Add((kv.Value.name, kv.Value.effect)); SavePicked(); SlWrite("medallion_taken", new Newtonsoft.Json.Linq.JObject { ["name"] = kv.Value.name, ["effect"] = kv.Value.effect }); } // gone while you stood by it = you took it
+            if (byLabel || away < 60) { _picked.Add((kv.Value.name, kv.Value.effect)); SavePicked(); SlWrite("medallion_taken", new Newtonsoft.Json.Linq.JObject { ["name"] = kv.Value.name, ["effect"] = kv.Value.effect, ["by"] = byLabel ? "label" : "state", ["away"] = Math.Round(away) }); } // gone while you stood by it = you took it
         }
     }
 
@@ -117,7 +120,7 @@ public partial class Temple
     private string _groundLogged = "";
     private void ReadGroundMedallions()
     {
-        MedallionsFull(); TrackPickups(); ReadGroundLabels();
+        MedallionsFull(); ReadGroundLabels(); TrackPickups();
         var now = string.Join(" | ", _ground.Select(g => g.text)); if (now == _groundLogged) return; _groundLogged = now;
         if (now != "") SlWrite("ground_medallion", new Newtonsoft.Json.Linq.JObject { ["advice"] = now, ["lying"] = string.Join(" | ", _lying.Values.Select(l => l.effect)), ["full"] = _medFull });
     }
@@ -126,13 +129,14 @@ public partial class Temple
     {
         _ground.Clear();
         var labels = GameController.IngameState?.IngameUi?.ItemsOnGroundLabelElement?.LabelsOnGround; if (labels == null) return;
+        _labelsRead = Environment.TickCount64; var me = GameController.Player?.GridPos ?? default;
         List<(int slot, string name, string effect, string kind, double value)> held = null;
         foreach (var l in labels)
         {
             if (l.ItemOnGround?.Path?.Contains("/Incursion/Objects/Medallions/") != true || l.Label == null) continue;
             var effect = l.Label.GetChildAtIndex(2)?.GetChildAtIndex(0)?.Text; if (string.IsNullOrEmpty(effect)) continue;
             var name = l.Label.GetChildAtIndex(0)?.GetChildAtIndex(0)?.Text ?? "Medallion";
-            _lying[l.ItemOnGround.Address] = (l.ItemOnGround, l.ItemOnGround.GridPos, name, effect); // the position is kept: it cannot be read any more once the medallion is gone
+            _lying[l.ItemOnGround.Address] = (l.ItemOnGround, l.ItemOnGround.GridPos, name, effect, _labelsRead, Vector2.Distance(me, l.ItemOnGround.GridPos)); // the position is kept: it cannot be read any more once the medallion is gone
             if (held == null)
             {
                 var console = FindHiddenConsole(); if (console == null) return;

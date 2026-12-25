@@ -28,7 +28,8 @@ public static class TempleMaster
         return d;
     }
 
-    private static double Fade(int copies) => copies < 3 ? 1 : Math.Pow(0.8, copies - 2);
+    // keeps the plan mixed where Value() itself does not fade the copies enough
+    private static double Fade(string room, int copies) => copies < 3 || TemplePlanner.DupFactor < 0.8 && !(room == "Smithy" && TemplePlanner.Goal == TemplePlanner.SmithyGoal) ? 1 : Math.Pow(0.8, copies - 2);
     private static bool Room(string id) => id != null && id != "Nothing" && !TemplePlanner.IsPath(id);
 
     /// board = what stands now, paths = cells that will be Path, previous = the last plan (kept where possible), target = rooms to aim for.
@@ -73,7 +74,7 @@ public static class TempleMaster
                         if (room == "ViperSpymaster" && TemplePlanner.SpyWasted(b)) continue;
                         if (!TemplePlanner.CanPlace(b, room, x, y, null)) continue;
                         var nb = (string[,])b.Clone(); nb[x, y] = room;
-                        double gain = (TemplePlanner.Value(nb) - baseValue) * Fade(count.GetValueOrDefault(room)) - 0.01 * (x + Math.Abs(y - 4)); // near the Entrance first
+                        double gain = (TemplePlanner.Value(nb) - baseValue) * Fade(room, count.GetValueOrDefault(room)) - 0.01 * (x + Math.Abs(y - 4)); // near the Entrance first
                         if (gain > best) { best = gain; cell = (x, y); pick = room; }
                     }
                 }

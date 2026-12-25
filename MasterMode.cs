@@ -48,7 +48,7 @@ public partial class Temple
         var goal = Settings.FarmGoal.Value;
         if (!_masterLoaded) { _masterLoaded = true; LoadMaster(); }
         var cells = paths.ToList();
-        var key = goal + "|" + TemplePlanner.OverridesVersion + "|" + TemplePlanner.MaxTier + "|" + string.Join(",", cells) + "|" + string.Join(",", _roomIds.OrderBy(k => k.Key).Where(k => k.Value != "Nothing").Select(k => $"{k.Key}{k.Value}"));
+        var key = goal + "|" + TemplePlanner.OverridesVersion + "|" + TemplePlanner.DupFactor + "|" + TemplePlanner.MaxTier + "|" + string.Join(",", cells) + "|" + string.Join(",", _roomIds.OrderBy(k => k.Key).Where(k => k.Value != "Nothing").Select(k => $"{k.Key}{k.Value}"));
         if (key == _masterKey) return; _masterKey = key;
         if (!_masterByGoal.TryGetValue(goal, out var previous)) previous = SmithyFarm ? TempleMaster.SmithyComb() : null;
         int built = _roomIds.Values.Count(v => v != "Nothing" && !TemplePlanner.IsPath(v));

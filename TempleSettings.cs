@@ -104,6 +104,14 @@ public class TempleSettings : ISettings
     public ToggleNode UseSurvival { get; set; } = new ToggleNode(true);
 
     [MenuTab("Planning")]
+    [Menu("Value of the 4th and further copies (%)", "The first three rooms of one type count in full, every further copy only this part of the one before it. Players measured about 50 since the change of 2026-12-24 (GGG has not confirmed it), 90 before it, 100 = copies never lose value")]
+    public RangeNode<int> CopyValuePct { get; set; } = new RangeNode<int>(50, 10, 100);
+
+    [MenuTab("Planning")]
+    [Menu("Mixed giga layout", "Giga Temple (blueprint): on = many different rooms, made for the weaker copies. Off = RsFearless's original ring of Smithies and Golem Works")]
+    public ToggleNode GigaMixed { get; set; } = new ToggleNode(true);
+
+    [MenuTab("Planning")]
     [Menu("Valuable rooms beside the main road", "Low-value rooms (below 45% of the best weight) are never placed beside the main road to Atziri: those cells are kept for valuable rooms, the road protects them from destabilisation. Fillers go far away.")]
     public ToggleNode KeepRoadForValuable { get; set; } = new ToggleNode(false);
 

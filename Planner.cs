@@ -104,8 +104,8 @@ public static class TemplePlanner
         "Monsters & XP" => "No road. Pack size and XP: Transcendent Barracks, Synthflesh Lab, Garrison, Commander, Flesh Surgeon.",
         "Lock medallions (Legion)" => "No road. Legion Barracks and Spymaster (best source of the Juatalotli lock medallion), then Garrison / Commander as the base of the chain.",
         "Rare monsters (Corruption)" => "No road. Corruption Chamber first, then Thaumaturge, Sacrificial Chamber, Commander (they raise its tier).",
-        "Profit (live prices)" => "No road. Balanced weights blended with the Ninja Price value of the item a room feeds (Corruption: Architect's Orb, Alchemy Lab: Core Destabiliser, Smithy: Vaal Infusers). Other rooms keep their Balanced weight. Price is NOT drop rate: see the notes in RESEARCH.md.",
-        "Giga Temple (blueprint)" => "Builds one fixed layout (RsFearless's giga temple): a temporary road, the Smithy / Golem Works ring along it, then a 37-room temple, then the full 52 rooms. Room weights are not used.",
+        "Profit (live prices)" => "No road. Balanced weights blended with the Ninja Price value of the item a room feeds (Corruption: Architect's Orb, Alchemy Lab: Core Destabiliser, Smithy: Vaal Infusers). Other rooms keep their Balanced weight. Price is NOT drop rate.",
+        "Giga Temple (blueprint)" => "Builds one fixed layout after RsFearless's giga temple: a temporary road, the outer ring along it, then a temple of about 40 rooms, then the full layout. Mixed rooms by default, his Smithy / Golem Works ring with 'Mixed giga layout' off. Room weights are not used.",
         UpkeepGoal => "Turns the planner, auto-place and the road OFF and shows the destabilisation risk map instead (a prediction from observed closings, no room weights).",
         _ => ""
     };
@@ -225,15 +225,32 @@ public static class TemplePlanner
     // ---------- derived state ----------
     public static string[,] Clone(string[,] b) => (string[,])b.Clone();
 
-    static bool SpyWithoutPath(string[,] b, int x, int y)
+    // A Synth Lab turns the Legion Barracks (and Garrisons) beside it into Transcendent Barracks, and those do not connect to a Spymaster. True when
+    // something that hangs on the Entrance now would lose its last connection that way: the game refuses such a cell.
+    static bool SynthCutsOff(string[,] b, int x, int y)
     {
-        for (int d = 0; d < 4; d++)
+        var before = Reached(b); var c = Clone(b); c[x, y] = "SynthfleshLab";
+        for (int d = 0; d < 4; d++) if (GarrisonLike(At(c, x + DX[d], y + DY[d]))) c[x + DX[d], y + DY[d]] = "TranscendentBarracks";
+        var after = Reached(c); return before.Any(p => !after.Contains(p));
+    }
+
+    static HashSet<(int, int)> Reached(string[,] b)
+    {
+        var seen = new HashSet<(int, int)>(); var q = new Queue<(int x, int y)>();
+        for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) if (b[i, j] == "Entrance") { q.Enqueue((i, j)); seen.Add((i, j)); }
+        while (q.Count > 0)
         {
-            int sx = x + DX[d], sy = y + DY[d]; if (At(b, sx, sy) != "ViperSpymaster") continue;
-            bool path = false; for (int e = 0; e < 4; e++) path |= IsPath(At(b, sx + DX[e], sy + DY[e]));
-            if (!path) return true;
+            var (i, j) = q.Dequeue(); var r = b[i, j];
+            for (int d = 0; d < 4; d++)
+            {
+                int nx = i + DX[d], ny = j + DY[d]; var o = At(b, nx, ny); if (Empty(o) || seen.Contains((nx, ny)) || !CanTouch(r, o)) continue;
+                if (r == "ViperSpymaster" && o == "TranscendentBarracks" || o == "ViperSpymaster" && r == "TranscendentBarracks") continue;
+                // two rooms that both stand already are only connected when there is a door between them
+                if (Doors != null && Doors.TryGetValue((i, j), out var here) && Doors.TryGetValue((nx, ny), out var there) && !here.Contains((DX[d], DY[d])) && !there.Contains((-DX[d], -DY[d]))) continue;
+                seen.Add((nx, ny)); q.Enqueue((nx, ny));
+            }
         }
-        return false;
+        return seen;
     }
 
     /// Garrison next to a Synth Lab -> Transcendent Barracks; next to a Spymaster -> Legion Barracks (Legion + Synth -> TB).
@@ -380,11 +397,23 @@ public static class TemplePlanner
         return false;
     }
 
+    // Diminishing returns of the game: the first three rooms of one type count in full, from the 4th on every further copy counts only a part of the one
+    // before it, strongest first. The part was 0.9 and is about 0.5 since 2026-12-24 (undocumented). Only the temple bonus fades, the
+    // monsters and the loot inside a room stay: OwnShare of its value is kept (an estimate).
+    public static double DupFactor = 0.5; const double OwnShare = 0.2;
+    static double Faded(string room, List<double> v)
+    {
+        if (v.Count <= 3 || Goal == SmithyGoal && room == "Smithy") return v.Sum(); // Smithy farm: every Smithy drops its own Infuser
+        v.Sort((a, b) => b.CompareTo(a)); double s = 0, f = 1;
+        for (int i = 0; i < v.Count; i++) { if (i >= 3) f *= DupFactor; s += v[i] * (OwnShare + (1 - OwnShare) * f); }
+        return s;
+    }
+
     /// Total value of a board after conversions. boost = cell that received a Quipolatl medallion (+1 tier, max 3).
     public static double Value(string[,] b, (int, int)? boost = null)
     {
         var c = Clone(b); ApplyConversions(c);
-        double v = 0; var spies = LivingSpies(c);
+        double v = 0; var spies = LivingSpies(c); var byRoom = new Dictionary<string, List<double>>();
         for (int x = 0; x < N; x++)
             for (int y = 0; y < N; y++)
             {
@@ -393,8 +422,10 @@ public static class TemplePlanner
                 int t = TierOf(c, x, y);
                 if (spies.Count > 1 && spies.Contains((x, y))) { if (spies[0] != (x, y)) continue; t = Math.Max(t, Math.Min(3, t + spies.Count - 1)); }
                 if (boost.HasValue && boost.Value == (x, y)) t = Math.Min(MaxTier, t + 1);
-                v += w * Mult(r, t) * (RoadBonus > 0 && !IsPath(r) && TouchesRoad(c, x, y) ? 1 + RoadBonus : 1) * (UseSurvival ? SurvivalFactor(c, r, x, y) : 1);
+                if (!byRoom.TryGetValue(r, out var list)) byRoom[r] = list = new List<double>(4);
+                list.Add(w * Mult(r, t) * (RoadBonus > 0 && !IsPath(r) && TouchesRoad(c, x, y) ? 1 + RoadBonus : 1) * (UseSurvival ? SurvivalFactor(c, r, x, y) : 1));
             }
+        foreach (var kv in byRoom) v += Faded(kv.Key, kv.Value);
         if (Preferred != null) // master plan: a tie-breaker towards the planned cell, never a reason to hold a card back
             foreach (var p in Preferred)
                 if (c[p.Key.Item1, p.Key.Item2] == p.Value) v += PlanBonus;
@@ -495,9 +526,9 @@ public static class TemplePlanner
             var nr = At(b, nx, ny);
             if (Empty(nr) || nr == "Architect" || nr == "Atziri" || nr == "AccessChamber") continue;
             // hard veto: a Synth Lab is refused even with a Path beside it when a neighbour is a Garrison with an Armoury, or a Legion Barracks holding a
-            // Spymaster that has no Path of its own: the barracks would turn Transcendent, and a Spymaster cannot be attached to that
+            // Spymaster when the change to Transcendent Barracks would cut a room off
             if (room == "SynthfleshLab" && nr == "Garrison" && Cnt(b, nx, ny, "Armoury") >= 1) return false;
-            if (room == "SynthfleshLab" && nr == "ViperLegionBarracks" && Cnt(b, nx, ny, "ViperSpymaster") >= 1) { if (SpyWithoutPath(b, nx, ny)) return false; valid = true; continue; }
+            if (room == "SynthfleshLab" && nr == "ViperLegionBarracks" && Cnt(b, nx, ny, "ViperSpymaster") >= 1) { if (SynthCutsOff(b, x, y)) return false; valid = true; continue; }
             if (!CanTouch(room, nr) || SolverRules.NoSupport(b, room, nx, ny)) continue;
             if (room == "ViperSpymaster" && nr == "TranscendentBarracks") continue; // the two work together, but a Spymaster cannot be attached there (refused 3 of 3)
             // Generator only attaches through an OPEN DOOR of the neighbour (verified: game rejects Path-adjacent cells whose Path has no door facing them)

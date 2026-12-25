@@ -45,7 +45,7 @@ public partial class Temple
     {
         var o = new JObject
         {
-            ["goal"] = Settings.FarmGoal.Value, ["maxRoomTier"] = Settings.MaxRoomTier.Value, ["roadFirst"] = Settings.RoadFirstOnly.Value, ["survival"] = Settings.UseSurvival.Value,
+            ["goal"] = Settings.FarmGoal.Value, ["maxRoomTier"] = Settings.MaxRoomTier.Value, ["roadFirst"] = Settings.RoadFirstOnly.Value, ["survival"] = Settings.UseSurvival.Value, ["copyValuePct"] = Settings.CopyValuePct.Value, ["gigaMixed"] = Settings.GigaMixed.Value,
             ["roadBonusPct"] = Settings.RoadBonusPct.Value, ["keepRoadForValuable"] = Settings.KeepRoadForValuable.Value, ["atziriRush"] = Settings.AtziriRush.Value,
             ["planner"] = Settings.UsePlanner.Value, ["autoMode"] = Settings.AutoMode.Value, ["architectRoute"] = Settings.ShowArchitectRoute.Value,
             ["usePrices"] = Settings.UsePrices.Value, ["priceBlend"] = Settings.PriceBlend.Value,
@@ -145,7 +145,7 @@ public partial class Temple
             var sug = new JObject { ["info"] = _plannerInfo, ["maxTier"] = TemplePlanner.MaxTier };
             var mv = new JArray(); _slSuggested = new();
             foreach (var m in _moves) { mv.Add(new JObject { ["card"] = m.Card?.Text, ["room"] = m.Card?.Room, ["x"] = m.X, ["y"] = m.Y, ["gain"] = Math.Round(m.Delta, 1) }); _slSuggested.Add((m.X, m.Y, m.Card?.Room, m.Card?.Text)); }
-            sug["moves"] = mv;
+            sug["moves"] = mv; if (_boost != null) sug["tierMedallion"] = $"{_boost.Value.x},{_boost.Value.y},{_boost.Value.room}";
             var rt = new JArray(); foreach (var r in _route) rt.Add($"{r.X},{r.Y},{r.Target}"); sug["road"] = rt;
             st["plugin"] = sug;
             var used = _slHand.Where(h => h != "").ToList(); foreach (var h in hand) used.Remove(h);

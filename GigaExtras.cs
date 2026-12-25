@@ -12,17 +12,92 @@ public static class GigaExtras
     private static readonly (int x, int y)[] D = { (-1, 0), (1, 0), (0, -1), (0, 1) };
     private static string At(string[,] b, int x, int y) => x is >= 0 and < 9 && y is >= 0 and < 9 ? b[x, y] : null;
 
-    private static HashSet<(int, int)> Open(string[,] b)
+    private static HashSet<(int, int)> Open(string[,] b, string[] layout)
     {
         var set = new HashSet<(int, int)>();
-        foreach (var layout in new[] { GigaLayout.Core, GigaLayout.Full })
-            foreach (var c in GigaLayout.Cells(layout)) if (TemplePlanner.CanPlace(b, GigaLayout.Base(c.room), c.x, c.y, null)) set.Add((c.x, c.y));
+        foreach (var c in GigaLayout.Cells(layout)) if (TemplePlanner.CanPlace(b, GigaLayout.Base(c.room), c.x, c.y, null)) set.Add((c.x, c.y));
         return set;
     }
 
+    // Paths of the temporary snake stand on cells that become rooms later: a room placed beside them must not make those unplaceable either
+    private static string[,] WithoutSnake(string[,] b, string[] layout)
+    {
+        var v = (string[,])b.Clone();
+        foreach (var c in GigaLayout.Cells(layout)) if (TemplePlanner.IsPath(v[c.x, c.y])) v[c.x, c.y] = null;
+        return v;
+    }
+
+    // the free cells of the plan that stay empty even with every card in hand
+    private static HashSet<(int, int)> Unreachable(string[,] board, string[] layout)
+    {
+        var b = (string[,])board.Clone(); var left = GigaLayout.Cells(layout).Where(c => b[c.x, c.y] == null).ToList();
+        for (bool progress = true; progress;)
+        {
+            progress = false;
+            for (int i = 0; i < left.Count; i++)
+            {
+                var c = left[i]; if (!TemplePlanner.CanPlace(b, GigaLayout.Base(c.room), c.x, c.y, null)) continue;
+                b[c.x, c.y] = GigaLayout.Base(c.room); TemplePlanner.ApplyConversions(b); left.RemoveAt(i--); progress = true;
+            }
+        }
+        return left.Select(c => (c.x, c.y)).ToHashSet();
+    }
+
+    // A room of the plan loses its cell for good (e.g. a Synth Lab beside a Garrison that touches an Armoury). A cell that opens again
+    // once its other neighbours stand does not count.
+    private static bool Blocks(string[,] before, string[,] after, int x, int y)
+    {
+        foreach (var layout in new[] { GigaLayout.Core, GigaLayout.Full })
+            foreach (var (a, b) in new[] { (before, after), (WithoutSnake(before, layout), WithoutSnake(after, layout)) })
+            {
+                var lost = Open(a, layout); lost.Remove((x, y)); if (lost.Count == 0) continue;
+                lost.ExceptWith(Open(b, layout)); if (lost.Count == 0) continue;
+                lost.IntersectWith(Unreachable(b, layout)); if (lost.Count == 0) continue;
+                lost.ExceptWith(Unreachable(a, layout)); if (lost.Count > 0) return true;
+            }
+        return false;
+    }
+
+    // a room outside the plan (bait) that neither converts nor blocks a room of the plan
+    public static bool Harmless(string[,] work, string room, int x, int y)
+    {
+        var after = (string[,])work.Clone(); after[x, y] = room; TemplePlanner.ApplyConversions(after);
+        return !Changes(work, after, x, y) && !Blocks(work, after, x, y);
+    }
+
+    // The blueprint rooms these cards can build now, in building order. first = the game's own answer for the very first placement.
+    public static List<TemplePlanner.Move> Blueprint(string[,] work, List<TemplePlanner.Card> cards, string[] layout, Func<int, int, bool> blocked, Func<TemplePlanner.Card, int, int, bool> first)
+    {
+        var moves = new List<TemplePlanner.Move>(); var targets = GigaLayout.Cells(layout).ToList();
+        for (bool progress = true; progress && moves.Count < 8;)
+        {
+            progress = false;
+            foreach (var t in targets)
+            {
+                if (work[t.x, t.y] != null || blocked(t.x, t.y)) continue;
+                var card = cards.FirstOrDefault(c => c.Room == GigaLayout.Base(t.room));
+                if (card == null || !TemplePlanner.CanPlace(work, card.Room, t.x, t.y, null) || card.Room == "ViperSpymaster" && TemplePlanner.SpyWasted(work)) continue;
+                if (moves.Count == 0 && !first(card, t.x, t.y)) continue;
+                var after = (string[,])work.Clone(); after[t.x, t.y] = card.Room; TemplePlanner.ApplyConversions(after);
+                if (Blocks(work, after, t.x, t.y)) continue; // another room of the plan has to be built before this one
+                Array.Copy(after, work, after.Length); cards.Remove(card);
+                moves.Add(new TemplePlanner.Move { Card = card, X = t.x, Y = t.y, Delta = 1, Why = $"blueprint: {TemplePlanner.ShortName(t.room)} T{t.tier}" });
+                progress = true; break;
+            }
+        }
+        return moves;
+    }
+
+    // a room of the plan becomes something else than planned (also a Garrison that should turn Transcendent later and would turn Legion now)
     private static bool Changes(string[,] before, string[,] after, int x, int y)
     {
-        for (int i = 0; i < 9; i++) for (int j = 0; j < 9; j++) if ((i, j) != (x, y) && before[i, j] != after[i, j] && GigaLayout.At(GigaLayout.Full, i, j).room == before[i, j]) return true;
+        for (int i = 0; i < 9; i++)
+            for (int j = 0; j < 9; j++)
+            {
+                if ((i, j) == (x, y) || before[i, j] == null || before[i, j] == after[i, j]) continue;
+                var room = GigaLayout.At(GigaLayout.Full, i, j).room;
+                if (room != null && GigaLayout.Base(before[i, j]) == GigaLayout.Base(room) && after[i, j] != room) return true;
+            }
         return false;
     }
 
@@ -37,7 +112,7 @@ public static class GigaExtras
         foreach (var card in cards.Where(c => c.MedSlot < 0 && c.Room is not ("Path" or "SacrificialChamber") && (c.Room != "ViperSpymaster" || spyBuilt)).OrderBy(c => Order(c.Room)).ToList())
         {
             if (card.Room == "ViperSpymaster" && TemplePlanner.SpyWasted(work)) continue;
-            var open = Open(work); (int x, int y)? best = null; int bestScore = int.MinValue;
+            (int x, int y)? best = null; int bestScore = int.MinValue;
             for (int x = 0; x < 9; x++)
                 for (int y = 0; y < 9; y++)
                 {
@@ -46,7 +121,7 @@ public static class GigaExtras
                     if (!TemplePlanner.CanPlace(work, card.Room, x, y, null)) continue;
                     var after = (string[,])work.Clone(); after[x, y] = card.Room; TemplePlanner.ApplyConversions(after);
                     if (Changes(work, after, x, y)) continue; // e.g. a Synth Lab would turn a Legion Barracks of the plan into Transcendent Barracks
-                    var still = Open(after); if (open.Any(c => c != (x, y) && !still.Contains(c))) continue; // it would block the plan
+                    if (Blocks(work, after, x, y)) continue; // it would block the plan
                     int near = 0, helps = 0;
                     foreach (var (dx, dy) in D) { var n = At(work, x + dx, y + dy); if (n == null) continue; near++; if (!TemplePlanner.IsPath(n) && TemplePlanner.Connects(card.Room, n)) helps++; }
                     int score = helps * 4 - near - (later ? 3 : 0);
