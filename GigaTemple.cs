@@ -69,7 +69,7 @@ public partial class Temple
             {
                 if (work[t.x, t.y] != null || OccupantAt(t.x, t.y) != null || _blockedCells.Contains((t.x, t.y))) continue;
                 var card = left.FirstOrDefault(c => c.Room == GigaLayout.Base(t.room));
-                if (card == null || !TemplePlanner.CanPlace(work, card.Room, t.x, t.y, null)) continue;
+                if (card == null || !TemplePlanner.CanPlace(work, card.Room, t.x, t.y, null) || card.Room == "ViperSpymaster" && TemplePlanner.SpyWasted(work)) continue;
                 if (_moves.Count == 0 && !OracleAllows(card, t.x, t.y)) continue;
                 work[t.x, t.y] = card.Room; TemplePlanner.ApplyConversions(work); left.Remove(card);
                 _moves.Add(new TemplePlanner.Move { Card = card, X = t.x, Y = t.y, Delta = 1, Why = $"blueprint: {TemplePlanner.ShortName(t.room)} T{t.tier}" });

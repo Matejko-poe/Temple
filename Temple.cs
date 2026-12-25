@@ -257,7 +257,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
             if (_doomed.Contains(c) && grid.GetChildAtIndex(c.Item1 * 9 + c.Item2) is { } del)
             {
                 var dr = del.GetClientRectCache;
-                Graphics.DrawTextWithBackground("LOOTED - VANISHES", new Vector2(dr.X + dr.Width / 2 - 60, dr.Y + dr.Height / 2 - 10), Color.White, Color.FromArgb(235, 220, 0, 0));
+                Graphics.DrawTextWithBackground(id == "ViperSpymaster" ? "KILLED - VANISHES" : "LOOTED - VANISHES", new Vector2(dr.X + dr.Width / 2 - 60, dr.Y + dr.Height / 2 - 10), Color.White, Color.FromArgb(235, 220, 0, 0));
                 continue;
             }
             bool risky;
@@ -267,6 +267,8 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
                 for (int d = 0; d < 4; d++) if (_roomIds.TryGetValue((c.Item1 + DX[d], c.Item2 + DY[d]), out var nid) && Path(nid)) pn++;
                 risky = pn <= 1;
             }
+            else if (id == "ViperSpymaster") // alone it is rarely lost (1 of 11); with a second one on the board the weaker one is killed in the next run
+                risky = _roomIds.Any(o => o.Value == id && o.Key != c && !_doomed.Contains(o.Key) && _tiers.GetValueOrDefault(o.Key, 1) >= _tiers.GetValueOrDefault(c, 1));
             else risky = !Special(id) && !_powered.Contains(c);
             if (!risky) continue;
             var el = grid.GetChildAtIndex(c.Item1 * 9 + c.Item2); if (el == null) continue;

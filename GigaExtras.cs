@@ -31,10 +31,12 @@ public static class GigaExtras
         var moves = new List<TemplePlanner.Move>();
         var core = GigaLayout.Cells(GigaLayout.Core).Select(c => (c.x, c.y)).ToHashSet(); var full = GigaLayout.Cells(GigaLayout.Full).Select(c => (c.x, c.y)).ToHashSet();
         var road = GigaLayout.Road.Concat(GigaLayout.ArchitectBranch).Concat(GigaLayout.BaitRoad).ToHashSet();
+        // a second Spymaster is killed by the one of the blueprint, which rises a tier: only useful while that one is below T3
         bool spyBuilt = GigaLayout.Cells(GigaLayout.Core).Where(c => c.room == "ViperSpymaster").All(c => work[c.x, c.y] == "ViperSpymaster");
         int Order(string r) => r == "ViperSpymaster" ? 0 : r == "Garrison" ? 1 : r == "Vault" ? 3 : 2; // a Garrison beside a Spymaster becomes a Legion Barracks
         foreach (var card in cards.Where(c => c.MedSlot < 0 && c.Room is not ("Path" or "SacrificialChamber") && (c.Room != "ViperSpymaster" || spyBuilt)).OrderBy(c => Order(c.Room)).ToList())
         {
+            if (card.Room == "ViperSpymaster" && TemplePlanner.SpyWasted(work)) continue;
             var open = Open(work); (int x, int y)? best = null; int bestScore = int.MinValue;
             for (int x = 0; x < 9; x++)
                 for (int y = 0; y < 9; y++)
@@ -52,7 +54,7 @@ public static class GigaExtras
                 }
             if (best == null) continue;
             work[best.Value.x, best.Value.y] = card.Room; TemplePlanner.ApplyConversions(work); cards.Remove(card);
-            moves.Add(new TemplePlanner.Move { Card = card, X = best.Value.x, Y = best.Value.y, Delta = 1, Why = card.Room == "Vault" ? "extra: loot it in this run, it vanishes at the close" : "extra: outside the blueprint, pays in this run and may be lost instead of the plan" });
+            moves.Add(new TemplePlanner.Move { Card = card, X = best.Value.x, Y = best.Value.y, Delta = 1, Why = card.Room == "Vault" ? "extra: loot it in this run, it vanishes at the close" : card.Room == "ViperSpymaster" ? "extra: the Spymaster of the blueprint kills it and rises a tier" : "extra: outside the blueprint, pays in this run and may be lost instead of the plan" });
         }
         return moves;
     }

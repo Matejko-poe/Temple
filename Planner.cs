@@ -361,6 +361,7 @@ public static class TemplePlanner
     }
     static bool RoadKeptFree(string[,] b, string room, int x, int y)
     {
+        if (room == "ViperSpymaster" && SpyWasted(b)) return true;
         if (!KeepRoadForValuable || IsPath(room) || !Weight.TryGetValue(room, out var w)) return false;
         double mx = Weight.Values.Max(); if (w >= FillerFrac * mx) return false;
         if (!TouchesRoad(b, x, y)) return false;
@@ -383,13 +384,14 @@ public static class TemplePlanner
     public static double Value(string[,] b, (int, int)? boost = null)
     {
         var c = Clone(b); ApplyConversions(c);
-        double v = 0;
+        double v = 0; var spies = LivingSpies(c);
         for (int x = 0; x < N; x++)
             for (int y = 0; y < N; y++)
             {
                 var r = c[x, y];
                 if (Empty(r) || !Weight.TryGetValue(r, out var w)) continue;
                 int t = TierOf(c, x, y);
+                if (spies.Count > 1 && spies.Contains((x, y))) { if (spies[0] != (x, y)) continue; t = Math.Max(t, Math.Min(3, t + spies.Count - 1)); }
                 if (boost.HasValue && boost.Value == (x, y)) t = Math.Min(MaxTier, t + 1);
                 v += w * Mult(r, t) * (RoadBonus > 0 && !IsPath(r) && TouchesRoad(c, x, y) ? 1 + RoadBonus : 1) * (UseSurvival ? SurvivalFactor(c, r, x, y) : 1);
             }
@@ -431,7 +433,8 @@ public static class TemplePlanner
     {
         ["TranscendentBarracks"] = (5, 10), ["AlchemyLab"] = (2, 2), ["Thaumaturge"] = (4, 8), ["SynthfleshLab"] = (3, 7),
         ["FleshSurgeon"] = (3, 7), ["Armoury"] = (4, 10), ["Corruption"] = (6, 16), ["GolemWorks"] = (2, 5), ["Commander"] = (6, 18),
-        ["ViperLegionBarracks"] = (5, 15), ["Smithy"] = (4, 17), ["ViperSpymaster"] = (2, 9), ["Garrison"] = (0, 3), ["SacrificialChamber"] = (1, 3),
+        ["ViperLegionBarracks"] = (5, 15), ["Smithy"] = (4, 17), ["ViperSpymaster"] = (1, 11), // Spymasters killed by another Spymaster are not in here, see SpyKilled
+        ["Garrison"] = (0, 3), ["SacrificialChamber"] = (1, 3),
     };
     /// Predicted chance (0..1) that this room is removed by the next close. Unpowered rooms: per-type rate shrunk towards the 38% average;
     /// rooms powered by a Generator ~29%; a Generator itself ~39%; reward rooms ~4% while not looted
@@ -444,9 +447,27 @@ public static class TemplePlanner
         double p = RemovalChance(b, room, x, y);
         return Doomed.Contains((x, y)) ? 1 - p : 1 - p / 2;
     }
+    // Two Spymasters on one board: when the run starts one kills the other and rises one tier (a T3 stays T3). Seen in 5 of 5 recorded pairs, the dead
+    // one was always a T1. It gives nothing, vanishes at the close without counting as a destabilised room, and a Legion Barracks that depended on it
+    // turns back into a Garrison (2 of 2). So a second Spymaster is only worth a card while the first one can still rise.
+    static List<(int x, int y)> LivingSpies(string[,] b)
+    {
+        var s = new List<(int x, int y)>();
+        for (int x = 0; x < N; x++) for (int y = 0; y < N; y++) if (b[x, y] == "ViperSpymaster" && !Doomed.Contains((x, y))) s.Add((x, y));
+        return s.Count < 2 ? s : s.OrderByDescending(c => TierOf(b, c.x, c.y)).ToList(); // the first one survives
+    }
+    public static bool SpyWasted(string[,] b) { var s = LivingSpies(b); return s.Count > 0 && TierOf(b, s[0].x, s[0].y) + s.Count - 1 >= 3; }
+    // chance to be killed by another Spymaster; with equal tiers it is not known which one dies
+    static double SpyKilled(string[,] b, int x, int y)
+    {
+        var s = LivingSpies(b); if (s.Count < 2 || !s.Contains((x, y))) return 0;
+        int own = TierOf(b, x, y), other = s.Where(c => c != (x, y)).Max(c => TierOf(b, c.x, c.y)); return other > own ? 0.97 : other == own ? 0.5 : 0;
+    }
+
     public static double RemovalChance(string[,] b, string room, int x, int y)
     {
         if (Doomed.Contains((x, y))) return 0.97;
+        if (room == "ViperSpymaster" && SpyKilled(b, x, y) is > 0 and var killed) return killed;
         if (room == "Generator") return 0.39;
         if (room.EndsWith("Reward") || room.StartsWith("Biome")) return 0.04; // 3 of 99 when not looted
         bool powered = room is "SynthfleshLab" or "GolemWorks" or "TranscendentBarracks" ? GensInRange(b, x, y) > 0 : room == "Smithy" && Cnt(b, x, y, "Generator") > 0;

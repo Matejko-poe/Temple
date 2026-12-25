@@ -48,7 +48,7 @@ public static class TempleMaster
         }
 
         // 1) keep what was planned, in any order the rules accept
-        var keep = previous == null ? new List<KeyValuePair<(int, int), string>>() : previous.Where(k => b[k.Key.Item1, k.Key.Item2] == null).OrderBy(k => k.Key).ToList();
+        var keep = previous == null ? new List<KeyValuePair<(int, int), string>>() : previous.Where(k => b[k.Key.Item1, k.Key.Item2] == null && !(k.Value == "ViperSpymaster" && TemplePlanner.SpyWasted(b))).OrderBy(k => k.Key).ToList();
         for (bool progress = true; progress;)
         {
             progress = false;
@@ -70,6 +70,7 @@ public static class TempleMaster
                     if (b[x, y] != null || plan.ContainsKey((x, y))) continue;
                     foreach (var room in Pool)
                     {
+                        if (room == "ViperSpymaster" && TemplePlanner.SpyWasted(b)) continue;
                         if (!TemplePlanner.CanPlace(b, room, x, y, null)) continue;
                         var nb = (string[,])b.Clone(); nb[x, y] = room;
                         double gain = (TemplePlanner.Value(nb) - baseValue) * Fade(count.GetValueOrDefault(room)) - 0.01 * (x + Math.Abs(y - 4)); // near the Entrance first
