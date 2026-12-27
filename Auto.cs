@@ -107,7 +107,7 @@ public unsafe partial class Temple
                 var k = _route[0];
                 if (_roadBlocked == null || _roadBlocked.Value != (k.X, k.Y))
                 {
-                    if (_pathTry >= pathIdx.Count) { _roadBlocked = (k.X, k.Y); _pathTry = 0; }
+                    if (_pathTry >= pathIdx.Count) { _roadBlocked = (k.X, k.Y); _pathTry = 0; _plannerHash = ""; } // plan again: rooms may close the gap instead
                     else
                     {
                         var st = Mk("path", $"A1: Path ({_pathTry + 1}/{pathIdx.Count} cards tried) -> ({k.X},{k.Y})", HandRect(panel, pathIdx[_pathTry]), CellRect(grid, k.X, k.Y), k.X, k.Y, 0, null, _pathTry);

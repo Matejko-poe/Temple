@@ -44,6 +44,8 @@ public partial class Temple
             _hud.Add(($" {(steps[i].done ? "[x]" : i == now ? ">>>" : "[ ]")} {i + 1}. {steps[i].title}", steps[i].done ? Color.Gray : i == now ? Color.Gold : Color.White));
         if (now >= 0) _hud.Add(($"NOW: {steps[now].todo}", Color.Gold));
         else _hud.Add(("Layout complete. Keep the bait full before every close.", Color.LightGreen));
+        foreach (var (bx, by) in _roadBlockers)
+            _hud.Add(($"{TemplePlanner.ShortName(OccupantAt(bx, by))} ({bx},{by}) stands on the road, and a Path cannot go on behind a room. {(_route.Count > 0 ? "The road goes around it." : "There is no way around it.")} A Sacrifice Room card on it frees the cell.", Color.Orange));
         if (_tiers.Any(kv => kv.Value >= 3 && OccupantAt(kv.Key.Item1, kv.Key.Item2) == "SacrificialChamber"))
             _hud.Add(("A Sacrifice Room card only raises a chamber of tier I or II - a tier III chamber takes no more.", Color.Cyan));
         _hud.Add(("Close removes about 10% of the rooms, about 30% after an Architect or Atziri kill (Maxroll).", Color.Gray));
@@ -79,6 +81,7 @@ public partial class Temple
             var weight = TemplePlanner.CurrentWeights.TryGetValue(now, out var w) ? w : 1;
             return (int)(weight * 10 * (_tiers.TryGetValue((x, y), out var tier) ? tier : 1));
         }
+        if (_roadBlockers.Contains((x, y))) return 0; // it cuts the road
         var (room, _) = GigaLayout.At(GigaTargets(), x, y); var (later, _) = GigaLayout.At(GigaLayout.Full, x, y);
         if (now is "Path" or "PoweredPath") return room != null && GigaCoreBuilt() ? 0 : null;
         if (Fits(now, room) || Fits(now, later)) return null;

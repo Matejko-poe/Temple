@@ -234,7 +234,7 @@ public static class TemplePlanner
         var after = Reached(c); return before.Any(p => !after.Contains(p));
     }
 
-    static HashSet<(int, int)> Reached(string[,] b)
+    public static HashSet<(int, int)> Reached(string[,] b)
     {
         var seen = new HashSet<(int, int)>(); var q = new Queue<(int x, int y)>();
         for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) if (b[i, j] == "Entrance") { q.Enqueue((i, j)); seen.Add((i, j)); }

@@ -344,13 +344,14 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
                     bool connected = false;
                     for (int d = 0; d < 4; d++)
                         if (occ.TryGetValue((kv.Key.Item1 + DX[d], kv.Key.Item2 + DY[d]), out var sas) && (sas == "Path" || sas == "Entrance")) connected = true;
+                    if (!connected && targetId == "AccessChamber" && RoadBridge.ChamberOpen(BoardNow())) connected = true; // reached through rooms
                     if (!connected) _targets.Add((kv.Key.Item1, kv.Key.Item2, targetId)); else _phase += $"{targetId} connected; ";
                 }
             // Atziri's Chamber is not in TempleRoomData: it is a fixed marker one column beyond the grid at (9,4), next to cell (8,4)
             // (found 2026-12-20 from the hover rect; tooltip "Complete the Royal Access Chamber to unlock"). Its door cell is (8,4).
             if (Settings.AtziriRush && !_roomIds.ContainsValue("Atziri"))
             {
-                bool conn = occ.TryGetValue((8, 4), out var e84) && (e84 == "Path" || e84 == "Entrance" || e84 == "AccessChamber");
+                bool conn = occ.TryGetValue((8, 4), out var e84) && (e84 == "Path" || e84 == "Entrance" || e84 == "AccessChamber" || !string.IsNullOrEmpty(e84) && RoadBridge.AtziriOpen(BoardNow())); // a room on the door cell counts when it is connected
                 if (!conn) _targets.Add((AtziriX, AtziriY, "Atziri")); else _phase += "Atziri connected; ";
             }
             // Order: Atziri's road FIRST, the Royal Access Chamber LAST - the chamber destabilises (disappears) once it becomes accessible,
@@ -570,6 +571,13 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         foreach (var bc in _blockedCells) reserved.Add(bc); // cells the game refused during auto-place
         // keep the Architect/Atziri/Access chamber neighbourhood free: a route may still be needed there
         bool roadFirst = Settings.RoadFirstOnly && RoadWanted && _route.Any(r => r.Target == "Atziri") && RoadCanProgress(panel); // no Path card in hand = the road cannot progress now, so rooms may be placed (the route cells stay reserved) // only the Atziri road blocks rooms; the Access Chamber / Architect roads wait until the rooms are set // build the simplest road first, rooms only after it is finished
+        // No Path card can go on: close the whole gap with rooms from the hand and "add Room" medallions, or keep the medallions
+        if (!roadFirst && RoadWanted && Settings.AtziriRush && _targets.Count > 0 && !RoadCanProgress(panel)
+            && RoadBridge.Plan(board, cards, (x, y) => _blockedCells.Contains((x, y)) || OccupantAt(x, y) != null, OracleAllows) is { } bridge)
+        {
+            _moves = bridge; _boost = null; _medNote = "";
+            _plannerInfo = $"{bridge.Count} room(s) close the road to the Royal Access Chamber and Atziri"; return;
+        }
         _moves = roadFirst ? new() : MasterMoves(board, cards, reserved, _route.Select(r => (r.X, r.Y)));
         var after = TemplePlanner.Apply(board, _moves);
         _boost = hasBoost ? TemplePlanner.BestTierBoost(after, BoostAllowed) : null;

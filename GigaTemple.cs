@@ -22,30 +22,24 @@ public partial class Temple
     private bool GigaRingBuilt() => GigaLayout.Cells(GigaLayout.Core).Where(c => c.x == 8 || c.y == 8).All(c => GigaDone(c.x, c.y, c.room));
     private string[] GigaTargets() => GigaCoreBuilt() ? GigaLayout.Full : GigaLayout.Core;
 
-    // The temporary Path snake, only while the ring still has holes. A cell that already holds anything counts as part of the road.
+    private string[,] BoardNow()
+    {
+        var b = new string[9, 9];
+        foreach (var kv in _roomIds) if (kv.Key.Item1 is >= 0 and < 9 && kv.Key.Item2 is >= 0 and < 9) b[kv.Key.Item1, kv.Key.Item2] = OccupantAt(kv.Key.Item1, kv.Key.Item2);
+        b[0, 4] ??= "Entrance"; return b;
+    }
+
+    // The temporary Path snake, only while the ring still has holes (GigaRoadPlan.cs).
+    private List<(int x, int y)> _roadBlockers = new(); // rooms that stand where the snake has to go
     private List<RouteStep> GigaRoad()
     {
+        var board = BoardNow(); var cells = GigaRoadPlan.Steps(board); _roadBlockers = GigaRoadPlan.Blockers(board);
         var steps = new List<RouteStep>();
-        var snake = new List<(int x, int y)>();
-        if (!GigaRingBuilt() && !GigaCoreBuilt())
+        foreach (var (c, from) in cells)
         {
-            // only as far as an unbuilt ring cell still needs it (unless the road also has to pull the Architect over)
-            var ring = GigaLayout.Cells(GigaLayout.Core).Where(c => (c.x == 8 || c.y == 8) && !GigaDone(c.x, c.y, c.room)).ToList();
-            bool arch = OccupantAt(5, 5) == "Architect";
-            int last = GigaLayout.Road.Length - 1;
-            if (arch) while (last >= 0 && !ring.Any(c => Math.Abs(c.x - GigaLayout.Road[last].x) + Math.Abs(c.y - GigaLayout.Road[last].y) == 1)) last--;
-            snake.AddRange(GigaLayout.Road.Take(last + 1));
-            if (!arch) snake.AddRange(GigaLayout.ArchitectBranch);
-        }
-        // the first four snake tiles, then the bait road (it has to exist early), then the rest of the snake
-        var cells = snake.Take(4).Concat(GigaLayout.BaitRoad).Concat(snake.Skip(4)).ToList();
-        var network = new List<(int x, int y)> { (0, 4) }; network.AddRange(cells);
-        foreach (var (x, y) in cells)
-        {
-            if (OccupantAt(x, y) != null) continue;
-            var doors = new HashSet<string>();
-            for (int d = 0; d < 4; d++) if (network.Contains((x + DX[d], y + DY[d]))) doors.Add(NAZWA_DRZWI[d]);
-            steps.Add(new RouteStep { X = x, Y = y, Target = "snake", Doors = doors, Text = DescribeCard(doors) });
+            var doors = new HashSet<string>(); // towards the tile it continues and the ones that continue it
+            for (int d = 0; d < 4; d++) { var n = (c.x + DX[d], c.y + DY[d]); if (n == from || cells.Any(q => q.cell == n && q.from == c)) doors.Add(NAZWA_DRZWI[d]); }
+            steps.Add(new RouteStep { X = c.x, Y = c.y, Target = "snake", Doors = doors, Text = DescribeCard(doors) });
         }
         return steps;
     }
@@ -61,11 +55,12 @@ public partial class Temple
     {
         var layout = GigaTargets(); var targets = GigaLayout.Cells(layout).ToList();
         var work = (string[,])board.Clone(); var left = cards.OrderBy(c => c.MedSlot).ToList(); // hand cards before medallions
-        _moves = GigaExtras.Blueprint(work, left, layout, (x, y) => _blockedCells.Contains((x, y)) || OccupantAt(x, y) != null, OracleAllows);
+        var road = GigaRoadPlan.Reserved(board); // a room on the road would cut it
+        _moves = GigaExtras.Blueprint(work, left, layout, (x, y) => _blockedCells.Contains((x, y)) || road.Contains((x, y)) || OccupantAt(x, y) != null, OracleAllows);
         // leftover hand cards become bait: nothing in the blueprint can take them now, so they go to the dead ends on the left
         foreach (var (x, y) in GigaLayout.BaitSlots)
         {
-            if (work[x, y] != null || OccupantAt(x, y) != null || _blockedCells.Contains((x, y)) || !OnBaitRoad(work, x, y)) continue;
+            if (work[x, y] != null || OccupantAt(x, y) != null || _blockedCells.Contains((x, y)) || road.Contains((x, y)) || !OnBaitRoad(work, x, y)) continue;
             var card = left.FirstOrDefault(c => c.MedSlot < 0 && c.Room is not ("SacrificialChamber" or "ViperSpymaster" or "Path")
                                                 && TemplePlanner.CanPlace(work, c.Room, x, y, null) && GigaExtras.Harmless(work, c.Room, x, y) && (_moves.Count > 0 || OracleAllows(c, x, y)));
             if (card == null) continue;
@@ -73,7 +68,7 @@ public partial class Temple
             _moves.Add(new TemplePlanner.Move { Card = card, X = x, Y = y, Delta = 1, Why = "bait: meant to be lost at a close" });
         }
         // what is still left: cells outside the blueprint (GigaExtras.cs)
-        _moves.AddRange(GigaExtras.Plan(work, left, (x, y) => _blockedCells.Contains((x, y)) || OccupantAt(x, y) != null));
+        _moves.AddRange(GigaExtras.Plan(work, left, (x, y) => _blockedCells.Contains((x, y)) || road.Contains((x, y)) || OccupantAt(x, y) != null));
         // tier medallion, ring variant: the placed room furthest below its blueprint tier. Otherwise the room of the plan that gains the most: tiers
         // that are still missing in the mixed variant come from the neighbours, the medallion adds one on top
         _boost = null;
@@ -85,7 +80,7 @@ public partial class Temple
             if (best.room != null) _boost = (best.x, best.y, 1, best.room);
         }
         if (hasBoost && _boost == null)
-            _boost = TemplePlanner.BestTierBoost(TemplePlanner.Apply(board, _moves), (x, y) => BoostAllowed(x, y) && Fits(OccupantAt(x, y), GigaLayout.At(layout, x, y).room));
+            _boost = TemplePlanner.BestTierBoost(TemplePlanner.Apply(board, _moves), (x, y) => BoostAllowed(x, y) && !_roadBlockers.Contains((x, y)) && Fits(OccupantAt(x, y), GigaLayout.At(layout, x, y).room));
         int built = targets.Count(t => GigaDone(t.x, t.y, t.room));
         _gigaStage = GigaSteps().FirstOrDefault(s => !s.done).title ?? "complete";
         _plannerInfo = $"Giga Temple {_gigaStage}: {built}/{targets.Count} rooms, {_moves.Count} placeable now";
@@ -103,6 +98,7 @@ public partial class Temple
                 if (now == "Entrance") continue;
                 var el = grid.GetChildAtIndex(x * 9 + y); if (el == null) continue;
                 var r = el.GetClientRectCache; var at = new Vector2(r.X + r.Width / 2, r.Y + r.Height / 2);
+                if (_roadBlockers.Contains((x, y))) { Tag("blocks road", at + new Vector2(0, 22), Color.White, Color.FromArgb(230, 200, 60, 40)); continue; }
                 if (now is "Path" or "PoweredPath")
                 {
                     if (room != null) Tag($"path, later {GigaShort(room)}", at + new Vector2(0, 22), Color.White, Color.FromArgb(200, 120, 120, 120));
