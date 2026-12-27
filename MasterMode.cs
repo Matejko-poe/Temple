@@ -50,7 +50,7 @@ public partial class Temple
         var cells = paths.ToList();
         var key = goal + "|" + TemplePlanner.OverridesVersion + "|" + TemplePlanner.DupFactor + "|" + TemplePlanner.MaxTier + "|" + string.Join(",", cells) + "|" + string.Join(",", _roomIds.OrderBy(k => k.Key).Where(k => k.Value != "Nothing").Select(k => $"{k.Key}{k.Value}"));
         if (key == _masterKey) return; _masterKey = key;
-        if (!_masterByGoal.TryGetValue(goal, out var previous)) previous = SmithyFarm ? TempleMaster.SmithyComb() : null;
+        if (!_masterByGoal.TryGetValue(goal, out var previous)) previous = SmithyFarm ? TempleMaster.SmithyComb() : LimbFarm ? TempleMaster.LimbLayout(board) : null;
         int built = _roomIds.Values.Count(v => v != "Nothing" && !TemplePlanner.IsPath(v));
         _master = TempleMaster.Build(board, cells, previous, Math.Max(MasterRooms, built + 10)); // a big temple still gets a next stage
         _masterByGoal[goal] = _master; SaveMaster();
@@ -63,11 +63,16 @@ public partial class Temple
         var pathCells = paths.ToList(); UpdateMaster(board, pathCells);
         var keepFree = new HashSet<(int, int)>(reserved); keepFree.UnionWith(pathCells);
         List<TemplePlanner.Move> moves;
-        TemplePlanner.Preferred = _master; TemplePlanner.PlanBonus = SmithyFarm ? 8 : 3;
+        TemplePlanner.Preferred = _master; TemplePlanner.PlanBonus = SmithyFarm || LimbFarm ? 8 : 3;
         try { moves = TemplePlanner.Plan(board, cards.Where(c => c.MedSlot < 0).ToList(), keepFree, 8); }
         finally { TemplePlanner.Preferred = null; }
         foreach (var m in moves)
             if (_master.TryGetValue((m.X, m.Y), out var planned) && planned == m.Card.Room) m.Why = "master plan: " + m.Why;
+        if (LimbFarm && moves.Count == 0) // the hand is done: now the medallions, if they give more device uses
+        {
+            moves = TempleMaster.LimbMedallions(board, cards.Where(c => c.MedSlot >= 0 && c.Room is ("FleshSurgeon" or "SynthfleshLab" or "Generator")).ToList(), keepFree);
+            foreach (var m in moves) m.Why = "medallion for a limb upgrade: " + m.Why;
+        }
         var used = moves.Select(m => m.Card).ToHashSet();
         _masterKeep = cards.Where(c => c.MedSlot < 0 && !used.Contains(c)).Select(c => c.Text).ToList();
         return moves;

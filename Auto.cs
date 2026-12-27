@@ -79,7 +79,7 @@ public unsafe partial class Temple
             if (!MedAllowed("lock", kv.Key.Item1, kv.Key.Item2)) continue; // verified: the game does not accept this cell for the lock medallion
             _tiers.TryGetValue(kv.Key, out var tier);
             int pref = Array.IndexOf(MedallionPreference, kv.Value);
-            int score = tier * 100 + (pref < 0 ? 0 : 50 - pref * 5) + (SmithyFarm && kv.Value == "Smithy" && tier >= 3 ? 1000 : 0);
+            int score = tier * 100 + (pref < 0 ? 0 : 50 - pref * 5) + (SmithyFarm && kv.Value == "Smithy" && tier >= 3 ? 1000 : 0) + LimbLockScore(kv.Key, kv.Value, tier);
             if (score > bestScore) { bestScore = score; best = kv.Key; }
         }
         return best;

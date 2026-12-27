@@ -66,16 +66,19 @@ public static class TemplePlanner
     // Numbers are judgement calls (what each room gives), not market prices.
     public static readonly string[] Goals =
     {
-        "Atziri Rush (progress)", "Giga Temple (blueprint)", "Smithy farm (Vaal Infusers)", "Balanced temple farm", "Currency & rarity", "Monsters & XP", "Lock medallions (Legion)", "Rare monsters (Corruption)", "Profit (live prices)", UpkeepGoal
+        "Atziri Rush (progress)", "Giga Temple (blueprint)", "Smithy farm (Vaal Infusers)", LimbGoal, "Balanced temple farm", "Currency & rarity", "Monsters & XP", "Lock medallions (Legion)", "Rare monsters (Corruption)", "Profit (live prices)", UpkeepGoal
     };
     public const string UpkeepGoal = "Upkeep (risk map)";
     public const string SmithyGoal = "Smithy farm (Vaal Infusers)";
+    public const string LimbGoal = "Limb upgrades (Flesh Surgeon)";
     public static string Goal = Goals[0];
     static Dictionary<string, double> W(params (string r, double w)[] a) { var d = new Dictionary<string, double>(); foreach (var (r, w) in a) d[r] = w; return d; }
     static readonly Dictionary<string, Dictionary<string, double>> Profiles = new()
     {
         // Smithy farm: only Smithies of tier III+ pay (see TierWeight); Golem Works and a Generator get them there, the rest is filler
         [SmithyGoal] = W(("Smithy", 14), ("GolemWorks", 3), ("Generator", 4), ("Armoury", 1.5), ("Corruption", 1), ("TranscendentBarracks", 1), ("ViperLegionBarracks", 1), ("Garrison", 0.6), ("Commander", 0.6), ("AlchemyLab", 1), ("SynthfleshLab", 0.6), ("Thaumaturge", 0.6), ("ViperSpymaster", 0.6), ("FleshSurgeon", 0.6), ("Vault", 0.6), ("SacrificialChamber", 0.6)),
+        // Limb upgrades: only Flesh Surgeons of tier III+ pay (TierLimb); Synth Labs and a Generator get them there, the rest is filler
+        [LimbGoal] = W(("FleshSurgeon", 14), ("SynthfleshLab", 3), ("Generator", 3), ("Thaumaturge", 1), ("SacrificialChamber", 1), ("Corruption", 1), ("TranscendentBarracks", 0.6), ("ViperLegionBarracks", 1), ("Garrison", 0.6), ("Commander", 0.6), ("Armoury", 0.6), ("Smithy", 0.6), ("AlchemyLab", 1), ("GolemWorks", 0.6), ("ViperSpymaster", 0.6), ("Vault", 0.6)),
         // rooms that make Architect/Atziri fights survivable and quick: few extra monsters, no elite scaling; mostly upkeep value
         ["Atziri Rush (progress)"] = W(("Corruption", 10), ("TranscendentBarracks", 9), ("ViperLegionBarracks", 9), ("Garrison", 6), ("Commander", 6), ("Smithy", 6), ("AlchemyLab", 6), ("Armoury", 5), ("SynthfleshLab", 6), ("GolemWorks", 5), ("Thaumaturge", 4), ("ViperSpymaster", 5), ("FleshSurgeon", 3), ("Generator", 3), ("Vault", 4), ("SacrificialChamber", 3)),
         ["Balanced temple farm"] = W(("Corruption", 10), ("TranscendentBarracks", 9), ("ViperLegionBarracks", 9), ("Garrison", 6), ("Commander", 6), ("Smithy", 6), ("AlchemyLab", 6), ("Armoury", 5), ("SynthfleshLab", 6), ("GolemWorks", 5), ("Thaumaturge", 4), ("ViperSpymaster", 5), ("FleshSurgeon", 3), ("Generator", 3), ("Vault", 4), ("SacrificialChamber", 3)),
@@ -99,6 +102,7 @@ public static class TemplePlanner
     {
         "Atziri Rush (progress)" => "Same room weights as Balanced. The difference: also draws and builds the road (Path tiles) to the Architect / Royal Access Chamber / Atziri. Use it to progress the atlas tree.",
         SmithyGoal => "No road. Smithies of tier III / IV give a Vaal Infuser to sell: Smithy + Golem Works beside it + power from a Generator. The console shows the whole layout: where every Path, Generator, Golem Works and Smithy goes.",
+        LimbGoal => "No road. Flesh Surgeons with a Transcension Device: one limb upgrade at tier III, two at tier IV, up to 2 arms and 2 legs. A Flesh Surgeon has the tier of the Synth Lab beside it, so the plan puts several around each Synth Lab and powers it with a Generator. Dying removes every upgrade.",
         "Balanced temple farm" => "No road. Rooms only. Highest weight on Corruption, Barracks (Transcendent / Legion), then Garrison, Commander, Smithy, Alchemy Lab, Synthflesh Lab.",
         "Currency & rarity" => "No road. Item and chest rarity: Alchemy Lab, Smithy, Vault, Sacrificial Chamber, plus Thaumaturge (it levels Corruption / Alchemy Lab / Sacrificial).",
         "Monsters & XP" => "No road. Pack size and XP: Transcendent Barracks, Synthflesh Lab, Garrison, Commander, Flesh Surgeon.",
@@ -165,7 +169,8 @@ public static class TemplePlanner
     static readonly double[] TierSteep = { 0, 1.0, 2.0, 4.0, 8.0 };
     static readonly double[] TierFlat = { 0, 1.0, 1.5, 2.0, 2.5 };
     static readonly double[] TierInfuser = { 0, 0.4, 1.0, 6.0, 8.0 }; // Smithy farm: the Infuser appears at tier III
-    static double Mult(string room, int t) => Goal == SmithyGoal && room == "Smithy" ? TierInfuser[t] : (room == "Garrison" || room == "TranscendentBarracks" || room == "ViperLegionBarracks" ? TierFlat : TierSteep)[t];
+    static readonly double[] TierLimb = { 0, 0.3, 1.0, 6.0, 12.0 };   // Limb upgrades: one device use at tier III, two at tier IV
+    static double Mult(string room, int t) => Goal == LimbGoal && room == "FleshSurgeon" ? TierLimb[t] : Goal == SmithyGoal && room == "Smithy" ? TierInfuser[t] : (room == "Garrison" || room == "TranscendentBarracks" || room == "ViperLegionBarracks" ? TierFlat : TierSteep)[t];
 
     // ---------- adjacency of connection (who may touch whom) ----------
     static readonly Dictionary<string, string[]> Allowed = new()
@@ -351,7 +356,7 @@ public static class TemplePlanner
             case "Thaumaturge": t = NeighbourTier(b, x, y, "SacrificialChamber"); break;
             case "Corruption": t = 1 + (Cnt(b, x, y, "Thaumaturge") > 0 ? 1 : 0) + (Cnt(b, x, y, "SacrificialChamber") > 0 ? 1 : 0); break;
         }
-        return Math.Min(3, t);
+        return Math.Min(r == "FleshSurgeon" ? 4 : 3, t); // a Synth Lab raised to tier IV had a tier IV Flesh Surgeon beside it (2 of 2)
     }
 
     /// Stability bonus: rooms touching a Path/Entrance tile (or a planned road tile) are worth (1 + RoadBonus) times more, because rooms far from
@@ -404,8 +409,9 @@ public static class TemplePlanner
     static double Faded(string room, List<double> v)
     {
         if (v.Count <= 3 || Goal == SmithyGoal && room == "Smithy") return v.Sum(); // Smithy farm: every Smithy drops its own Infuser
+        int full = Goal == LimbGoal && room == "FleshSurgeon" ? 4 : 3; // four limbs to fill
         v.Sort((a, b) => b.CompareTo(a)); double s = 0, f = 1;
-        for (int i = 0; i < v.Count; i++) { if (i >= 3) f *= DupFactor; s += v[i] * (OwnShare + (1 - OwnShare) * f); }
+        for (int i = 0; i < v.Count; i++) { if (i >= full) f *= DupFactor; s += v[i] * (OwnShare + (1 - OwnShare) * f); }
         return s;
     }
 
@@ -413,6 +419,7 @@ public static class TemplePlanner
     public static double Value(string[,] b, (int, int)? boost = null)
     {
         var c = Clone(b); ApplyConversions(c);
+        if (boost.HasValue && Goal == LimbGoal) return WithBoost(c, boost.Value, () => Value(b)); // the Flesh Surgeons around a raised Synth Lab rise with it
         double v = 0; var spies = LivingSpies(c); var byRoom = new Dictionary<string, List<double>>();
         for (int x = 0; x < N; x++)
             for (int y = 0; y < N; y++)
@@ -428,8 +435,50 @@ public static class TemplePlanner
         foreach (var kv in byRoom) v += Faded(kv.Key, kv.Value);
         if (Preferred != null) // master plan: a tie-breaker towards the planned cell, never a reason to hold a card back
             foreach (var p in Preferred)
-                if (c[p.Key.Item1, p.Key.Item2] == p.Value) v += PlanBonus;
-        return Goal == SmithyGoal ? v + SmithyPotential(c) : v;
+            {
+                var here = c[p.Key.Item1, p.Key.Item2];
+                if (Goal != LimbGoal) { if (here == p.Value) v += PlanBonus; }
+                else if (LimbCore(p.Value)) v += here == p.Value ? PlanBonus : Empty(here) ? 0 : -1.5 * PlanBonus; // filler stays off the cells of the core rooms
+            }
+        return Goal == SmithyGoal ? v + SmithyPotential(c) : Goal == LimbGoal ? v + LimbPotential(c) : v;
+    }
+
+    static double WithBoost(string[,] c, (int x, int y) cell, Func<double> f)
+    {
+        var keep = Known; int t = Math.Min(MaxTier, TierOf(c, cell.x, cell.y) + 1);
+        Known = keep == null ? new() : new Dictionary<(int, int), int>(keep); Known[cell] = t;
+        try { return f(); } finally { Known = keep; }
+    }
+
+    /// How many limbs the Transcension Devices of this board can change: one per Flesh Surgeon of tier III, two at tier IV.
+    public static int LimbUses(string[,] b, (int, int)? boost = null)
+    {
+        var c = Clone(b); ApplyConversions(c);
+        if (boost.HasValue) return (int)WithBoost(c, boost.Value, () => LimbUses(b));
+        int n = 0;
+        for (int x = 0; x < N; x++) for (int y = 0; y < N; y++) if (c[x, y] == "FleshSurgeon") n += Math.Max(0, TierOf(c, x, y) - 2);
+        return n;
+    }
+
+    static bool LimbCore(string room) => room is "FleshSurgeon" or "SynthfleshLab" or "Generator";
+
+    // Limb upgrades: a Synth Lab is worth more while Flesh Surgeons can still be added around it and a Path (power) touches it.
+    static double LimbPotential(string[,] b)
+    {
+        double v = 0;
+        for (int x = 0; x < N; x++)
+            for (int y = 0; y < N; y++)
+            {
+                if (b[x, y] != "SynthfleshLab") continue;
+                int free = 0; bool path = false;
+                for (int d = 0; d < 4; d++)
+                {
+                    int nx = x + DX[d], ny = y + DY[d]; if (!In(nx, ny)) continue;
+                    if (Empty(b[nx, ny])) free++; else if (IsPath(b[nx, ny])) path = true;
+                }
+                v += 3 * Math.Min(3, free) + (path ? 3 : 0);
+            }
+        return v * PotentialScale;
     }
 
     // Smithy farm: a Smithy (or Golem Works) that can still be completed is worth more than a boxed-in one. A Smithy gets credit for a
@@ -682,6 +731,7 @@ public static class TemplePlanner
             {
                 if (Empty(c[x, y]) || !Weight.ContainsKey(c[x, y]) || TierOf(c, x, y) >= MaxTier) continue;
                 if (allowed != null && !allowed(x, y)) continue;
+                if (Goal == LimbGoal && LimbUses(board, (x, y)) <= LimbUses(board)) continue; // the medallion waits for a cell where it gives a device use
                 double g = Value(board, (x, y)) - baseV;
                 if (g > 0 && (best == null || g > best.Value.Item3)) best = (x, y, g, c[x, y]);
             }

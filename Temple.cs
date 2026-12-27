@@ -150,6 +150,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         if (_roomsTotal > 0 && Settings.ShowWalkRoute) Graphics.DrawTextWithBackground($"Temple rooms completed: {_roomsDone}/{_roomsTotal}", new Vector2(panel.GetClientRectCache.X + 12, panel.GetClientRectCache.Y + 8), Color.Black, Color.FromArgb(235, 120, 255, 150));
         if (Giga) DrawGiga(panel);
         if (SmithyFarm) DrawSmithy(panel);
+        if (LimbFarm) DrawLimb(panel);
         if (!Giga && !upkeep && Settings.UsePlanner) DrawMaster(panel);
         if (Settings.AutoMode && !upkeep) { DrawAutoPreview(panel); return; }
         if (Settings.ShowGrid && !Settings.AutoMode) DrawGrid(panel);

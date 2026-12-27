@@ -28,6 +28,44 @@ public static class TempleMaster
         return d;
     }
 
+    // Limb upgrades: two Synth Labs on opposite sides of the middle row, three Flesh Surgeons around each, and one Generator (with a
+    // Thaumaturge behind it) that powers both. Clusters whose Synth Lab cell is taken by another room are left out.
+    public static Dictionary<(int, int), string> LimbLayout(string[,] board)
+    {
+        var d = new Dictionary<(int, int), string> { [(4, 3)] = "Generator", [(4, 2)] = "Thaumaturge" };
+        foreach (var (x, y, back) in new[] { (2, 3, 2), (5, 5, 6) })
+        {
+            if (Room(board[x, y]) && board[x, y] != "SynthfleshLab") continue;
+            d[(x, y)] = "SynthfleshLab"; d[(x - 1, y)] = d[(x + 1, y)] = d[(x, back)] = "FleshSurgeon";
+        }
+        return d;
+    }
+
+    /// Limb upgrades: "add Room" medallions, used only when they give more device uses at once. Returns the moves in order, without spare ones.
+    public static List<TemplePlanner.Move> LimbMedallions(string[,] board, List<TemplePlanner.Card> medallions, ISet<(int, int)> reserved)
+    {
+        var none = new List<TemplePlanner.Move>(); int now = TemplePlanner.LimbUses(board); if (medallions.Count == 0 || now >= 4) return none;
+        var moves = TemplePlanner.Plan(board, medallions, reserved, 6);
+        if (TemplePlanner.LimbUses(TemplePlanner.Apply(board, moves)) <= now) return none;
+        for (int i = moves.Count - 1; i >= 0; i--)
+        {
+            var fewer = moves.Where((_, k) => k != i).ToList();
+            if (Legal(board, fewer, reserved) && TemplePlanner.LimbUses(TemplePlanner.Apply(board, fewer)) >= Math.Min(4, TemplePlanner.LimbUses(TemplePlanner.Apply(board, moves)))) moves = fewer;
+        }
+        return moves;
+    }
+    private static bool Legal(string[,] board, List<TemplePlanner.Move> moves, ISet<(int, int)> reserved)
+    {
+        var b = (string[,])board.Clone();
+        for (int i = 0; i < moves.Count; i++)
+        {
+            var m = moves[i];
+            if (!TemplePlanner.CanPlace(b, m.Card.Room, m.X, m.Y, reserved) || i == 0 && TemplePlanner.FirstMove != null && !TemplePlanner.FirstMove(m.Card, m.X, m.Y)) return false;
+            b[m.X, m.Y] = m.Card.Room; TemplePlanner.ApplyConversions(b);
+        }
+        return true;
+    }
+
     // keeps the plan mixed where Value() itself does not fade the copies enough
     private static double Fade(string room, int copies) => copies < 3 || TemplePlanner.DupFactor < 0.8 && !(room == "Smithy" && TemplePlanner.Goal == TemplePlanner.SmithyGoal) ? 1 : Math.Pow(0.8, copies - 2);
     private static bool Room(string id) => id != null && id != "Nothing" && !TemplePlanner.IsPath(id);
