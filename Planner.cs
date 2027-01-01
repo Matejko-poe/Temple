@@ -20,6 +20,7 @@ public static class TemplePlanner
         public int HandIndex = -1; // index in the hand (for highlighting)
         public int Nth;            // nth card with the same text (0-based)
         public int MedSlot = -1;   // >= 0: this is a Uromoti medallion in that slot
+        public int PathDoors;      // Path cards only: door bits (see PathShape.cs)
         public string Source => MedSlot >= 0 ? "medallion" : "card";
     }
 

@@ -129,7 +129,7 @@ public unsafe partial class Temple
         // Atziri rush: the road to Access Chamber / Atziri is the top priority, it comes before any room (rooms, the Architect and the key room are easier to reach afterwards)
         bool pathsFirst = Settings.AtziriRush || Giga || !RoadGoal;
         if (pathsFirst && Settings.UsePlanner && !upkeep) { _plannerTick = DateTime.MinValue; ComputePlanner(panel); }
-        if (pathsFirst) { var first = RoadStep(panel, grid, upkeep, noCrystals); if (first != null) return first; }
+        if (pathsFirst && !_bridge) { var first = RoadStep(panel, grid, upkeep, noCrystals); if (first != null) return first; }
 
         if (Settings.UsePlanner && !upkeep)
         {
@@ -141,11 +141,11 @@ public unsafe partial class Temple
                 var m = mv;
                 var srcR = m.Card.MedSlot >= 0 ? SlotRect(panel, m.Card.MedSlot) : HandRect(panel, m.Card.HandIndex);
                 var st = Mk("room", $"1: {m.Card.Text} -> ({m.X},{m.Y})", srcR, CellRect(grid, m.X, m.Y), m.X, m.Y, MedCount(panel), _roomIds.TryGetValue((m.X, m.Y), out var id) ? id : "Nothing", 0, m.Card.MedSlot >= 0);
-                if (st != null) { if (m.Card.MedSlot < 0 && m.Card.Room != "Path") st.CardIdx = m.Card.HandIndex; return st; }
+                if (st != null) { if (m.Card.MedSlot < 0) st.CardIdx = m.Card.HandIndex; return st; }
             }
         }
         // 2) road (when it was not already done first, see Atziri rush)
-        { var rs = RoadStep(panel, grid, upkeep, noCrystals); if (rs != null) return rs; }
+        if (!_bridge) { var rs = RoadStep(panel, grid, upkeep, noCrystals); if (rs != null) return rs; }
         if (Settings.UsePlanner && !upkeep && _testKind != "path")
         {
             // 3) tier +1 medallion
@@ -229,7 +229,8 @@ public unsafe partial class Temple
                         if (_cur.Kind == "boost" || _cur.Kind == "lock") ok = MedCount(panel) >= 0 && MedCount(panel) < _cur.MedBefore;
                         else ok = (_roomIds.TryGetValue((_cur.X, _cur.Y), out var id) ? id : "Nothing") != _cur.CellBefore && (_cur.Kind == "path" ? PathAt(_cur.X, _cur.Y) : true);
                         if (_cur.Kind == "path") ok = PathAt(_cur.X, _cur.Y);
-                        if (ok) { _pathTry = 0; _plannerHash = ""; _ap = AP.Cool; _apAt = Delay(350); break; }
+                        if (ok) { _blockedCells.Clear(); _roadBlocked = null; _pathTry = 0; _plannerHash = ""; // the board changed: earlier refusals no longer count
+                            _ap = AP.Cool; _apAt = Delay(350); break; }
                         if (now < _apDeadline) { _roomsRead = DateTime.MinValue; break; }
                         // failed
                         if (_cur.Kind == "path") { _pathTry++; _ap = AP.Idle; _autoLeft++; _apAt = Delay(); _autoStatus = $"Path card {_pathTry} did not fit, trying the next one"; break; }
