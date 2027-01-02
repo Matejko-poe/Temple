@@ -124,7 +124,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
                 // Door sides (verified against the game's legal cells, 2026-12-20): Forward=+x, Right=+y, Backward=-x, Left=-y
                 var cs = kv.Value.Connections.ToString(); var dd = new HashSet<(int, int)>();
                 if (cs.Contains("Forward")) dd.Add((1, 0)); if (cs.Contains("Right")) dd.Add((0, 1)); if (cs.Contains("Backward")) dd.Add((-1, 0)); if (cs.Contains("Left")) dd.Add((0, -1));
-                doors[(kv.Key.X, kv.Key.Y)] = dd;
+                if (m[(kv.Key.X, kv.Key.Y)] != "Nothing") doors[(kv.Key.X, kv.Key.Y)] = dd; // empty cells stay unknown, as the planner expects
             }
             _roomIds = m; _tiers = tierMap; _powered = pw; _doomed = dm; _boosted = bs; _slRoomBytes = rbd; TemplePlanner.Doomed = dm; TemplePlanner.Doors = doors;
         }
@@ -345,7 +345,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
                     bool connected = false;
                     for (int d = 0; d < 4; d++)
                         if (occ.TryGetValue((kv.Key.Item1 + DX[d], kv.Key.Item2 + DY[d]), out var sas) && (sas == "Path" || sas == "Entrance")) connected = true;
-                    if (!connected && targetId == "AccessChamber" && RoadBridge.ChamberOpen(BoardNow())) connected = true; // reached through rooms
+                    if (!connected && targetId is "AccessChamber" or "Architect" && Settings.AtziriRush && RoadBridge.ChamberOpen(BoardNow())) connected = true; // reached through rooms
                     if (!connected) _targets.Add((kv.Key.Item1, kv.Key.Item2, targetId)); else _phase += $"{targetId} connected; ";
                 }
             // Atziri's Chamber is not in TempleRoomData: it is a fixed marker one column beyond the grid at (9,4), next to cell (8,4)
@@ -491,7 +491,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
 
 
     // ---------- Room planner (rules in Planner.cs) ----------
-    private List<TemplePlanner.Move> _moves = new(); private string _plannerHash = ""; private string _plannerInfo = "";
+    private List<TemplePlanner.Move> _moves = new(); private string _plannerHash = ""; private string _plannerInfo = ""; private bool _bridge; // _moves is a plan that closes the whole road
     private int _rerollSlot = -1;
     private (int x, int y, double gain, string room)? _boost; private int _boostSlot = -1, _lockSlot = -1; private string _medNote = "";
     private List<TemplePlanner.Card> _handCards = new();
@@ -542,7 +542,7 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         LearnShapes(panel);
         var key = _plannerBaseKey + "|m" + _medVer;
         if (key == _plannerHash) return;
-        _plannerHash = key; _handCards = cards;
+        _plannerHash = key; _handCards = cards; _bridge = false;
         TemplePlanner.Known = _tiers.Where(kv => board[kv.Key.Item1, kv.Key.Item2] != null && !TemplePlanner.IsPath(board[kv.Key.Item1, kv.Key.Item2]))
             .ToDictionary(kv => kv.Key, kv => kv.Value); // game-reported tiers win over the adjacency model
 
@@ -572,12 +572,15 @@ public partial class Temple : BaseSettingsPlugin<TempleSettings>
         foreach (var bc in _blockedCells) reserved.Add(bc); // cells the game refused during auto-place
         // keep the Architect/Atziri/Access chamber neighbourhood free: a route may still be needed there
         bool roadFirst = Settings.RoadFirstOnly && RoadWanted && _route.Any(r => r.Target == "Atziri") && RoadCanProgress(panel); // no Path card in hand = the road cannot progress now, so rooms may be placed (the route cells stay reserved) // only the Atziri road blocks rooms; the Access Chamber / Architect roads wait until the rooms are set // build the simplest road first, rooms only after it is finished
-        // No Path card can go on: close the whole gap with rooms from the hand and "add Room" medallions, or keep the medallions
-        if (!roadFirst && RoadWanted && Settings.AtziriRush && _targets.Count > 0 && !RoadCanProgress(panel)
-            && RoadBridge.Plan(board, cards, (x, y) => _blockedCells.Contains((x, y)) || OccupantAt(x, y) != null, OracleAllows) is { } bridge)
+        // Can this hand close the whole road (Path cards, rooms and "add Room" medallions together)? Then that plan goes before everything else.
+        if (RoadWanted && Settings.AtziriRush && _targets.Count > 0)
         {
-            _moves = bridge; _boost = null; _medNote = "";
-            _plannerInfo = $"{bridge.Count} room(s) close the road to the Royal Access Chamber and Atziri"; return;
+            var all = cards.Concat(_pathDoors.OrderBy(p => p.Key).Select(p => new TemplePlanner.Card { Text = "Path", Room = "Path", HandIndex = p.Key, PathDoors = p.Value })).ToList();
+            if (RoadBridge.Plan(board, all, (x, y) => _blockedCells.Contains((x, y)) || OccupantAt(x, y) != null, OracleAllows) is { } bridge)
+            {
+                _moves = bridge; _bridge = true; _boost = null; _medNote = "";
+                _plannerInfo = $"{bridge.Count} placement(s) close the road to the Royal Access Chamber and Atziri"; return;
+            }
         }
         _moves = roadFirst ? new() : MasterMoves(board, cards, reserved, _route.Select(r => (r.X, r.Y)));
         var after = TemplePlanner.Apply(board, _moves);

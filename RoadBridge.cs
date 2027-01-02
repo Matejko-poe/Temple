@@ -4,18 +4,19 @@ using System.Linq;
 
 namespace Temple;
 
-// Atziri Rush: closes the last gap of the road with rooms (hand cards and "add Room" medallions) when no Path card can go on. Only a plan that
+// Atziri Rush: closes the road with Path cards, rooms from the hand and "add Room" medallions together. Only a plan that
 // opens the Royal Access Chamber AND Atziri's door is returned; a part of the way would only waste the medallions. Game-free, so it can be tested.
 public static class RoadBridge
 {
     private static readonly (int x, int y)[] D = { (-1, 0), (1, 0), (0, -1), (0, 1) };
     private static readonly (int x, int y) Door = (8, 4); // the cell in front of Atziri's Chamber
-    private const int MaxNodes = 6000;
+    private const int MaxNodes = 40000;
     private static bool In(int x, int y) => x is >= 0 and < 9 && y is >= 0 and < 9;
 
     private static (int x, int y)? Chamber(string[,] b)
     {
-        for (int x = 0; x < 9; x++) for (int y = 0; y < 9; y++) if (b[x, y] == "AccessChamber") return (x, y);
+        foreach (var id in new[] { "AccessChamber", "Architect" }) // while the Architect stands, he is the side goal
+            for (int x = 0; x < 9; x++) for (int y = 0; y < 9; y++) if (b[x, y] == id) return (x, y);
         return null;
     }
 
@@ -35,66 +36,86 @@ public static class RoadBridge
         return false;
     }
 
-    // null = the gap cannot be closed with these cards
+    private static readonly (int bit, int dx, int dy)[] Bits = { (1, 0, -1), (2, 1, 0), (4, 0, 1), (8, -1, 0) };
+
+    // the shortest set of placements that opens both, or null. Both goals are searched together, so a card is never spent on one
+    // goal in a way that leaves the other impossible, and every placement is re-checked against the board it produces.
     public static List<TemplePlanner.Move> Plan(string[,] board, List<TemplePlanner.Card> cards, Func<int, int, bool> blocked, Func<TemplePlanner.Card, int, int, bool> first)
     {
-        if (Chamber(board) == null) return null; // the Architect comes first
-        var usable = cards.Where(c => c.Room is not ("Path" or "SacrificialChamber")).OrderBy(c => c.MedSlot).ToList(); // hand cards before medallions
-        if (usable.Count == 0) return null;
-        List<TemplePlanner.Move> best = null;
-        foreach (var atziriFirst in new[] { true, false })
-        {
-            var b = (string[,])board.Clone(); var left = usable.ToList(); var moves = new List<TemplePlanner.Move>();
-            if (Leg(b, left, moves, atziriFirst, blocked, first) && Leg(b, left, moves, !atziriFirst, blocked, first)
-                && AtziriOpen(b) && ChamberOpen(b) && moves.Count > 0 && (best == null || moves.Count < best.Count)) best = moves;
-        }
-        return best;
-    }
+        if (Chamber(board) == null) return null;
+        if (AtziriOpen(board) && ChamberOpen(board)) return null;
+        // Path cards first, then hand cards, medallions last
+        var usable = cards.Where(c => c.Room != "SacrificialChamber").OrderBy(c => c.Room == "Path" ? 0 : c.MedSlot < 0 ? 1 : 2).ToList();
+        int nodes = 0; var stack = new List<TemplePlanner.Move>(); var used = new bool[usable.Count];
 
-    private static bool Leg(string[,] b, List<TemplePlanner.Card> left, List<TemplePlanner.Move> moves, bool atziri, Func<int, int, bool> blocked, Func<TemplePlanner.Card, int, int, bool> first)
-    {
-        bool Done(string[,] q) => atziri ? AtziriOpen(q) : ChamberOpen(q);
-        if (Done(b)) return true;
-        var goals = new List<(int x, int y)>();
-        if (atziri) goals.Add(Door); else { var c = Chamber(b).Value; goals.AddRange(D.Select(d => (c.x + d.x, c.y + d.y)).Where(n => In(n.Item1, n.Item2))); }
-        goals.RemoveAll(g => b[g.x, g.y] != null); if (goals.Count == 0) return false;
-        int Dist((int x, int y) c) => goals.Min(g => Math.Abs(g.x - c.x) + Math.Abs(g.y - c.y));
-
-        int nodes = 0; List<(TemplePlanner.Card card, int x, int y, string[,] after)> found = null;
-        var stack = new List<(TemplePlanner.Card card, int x, int y, string[,] after)>();
-        bool Search(string[,] q, int rest, HashSet<(int, int)> from)
+        bool Search(string[,] q, int rest, bool strict, Dictionary<string, int> failed)
         {
-            if (++nodes > MaxNodes) return false;
+            if (++nodes > MaxNodes || Need(q, blocked) > rest) return false;
+            var key = string.Join(",", q.Cast<string>()) + "|" + string.Join("", used.Select(u => u ? '1' : '0'));
+            if (failed.TryGetValue(key, out var had) && had >= rest) return false;
             var net = TemplePlanner.Reached(q);
-            var cells = from.SelectMany(n => D.Select(d => (x: n.Item1 + d.x, y: n.Item2 + d.y))).Distinct()
-                .Where(c => In(c.x, c.y) && q[c.x, c.y] == null && !blocked(c.x, c.y) && Dist(c) <= rest - 1).OrderBy(Dist).ToList();
+            var cells = net.SelectMany(n => D.Select(d => (x: n.Item1 + d.x, y: n.Item2 + d.y))).Distinct()
+                .Where(c => In(c.x, c.y) && q[c.x, c.y] == null && !blocked(c.x, c.y)).OrderBy(c => Math.Abs(c.x - Door.x) + Math.Abs(c.y - Door.y)).ToList();
             foreach (var c in cells)
             {
                 var tried = new HashSet<string>();
-                foreach (var card in left)
+                for (int i = 0; i < usable.Count; i++)
                 {
-                    if (stack.Any(s => s.card == card) || !tried.Add(card.Room)) continue;
-                    if (!TemplePlanner.CanPlace(q, card.Room, c.x, c.y, null) || card.Room == "ViperSpymaster" && TemplePlanner.SpyWasted(q)) continue;
-                    if (moves.Count + stack.Count == 0 && !first(card, c.x, c.y)) continue;
+                    var card = usable[i];
+                    if (used[i] || !Fits(q, card, c.x, c.y)) continue;
+                    if (stack.Count == 0 && !first(card, c.x, c.y)) continue;
+                    if (!tried.Add(card.Room + card.PathDoors)) continue; // an identical card was already tried here
                     var after = (string[,])q.Clone(); after[c.x, c.y] = card.Room; TemplePlanner.ApplyConversions(after);
                     var now = TemplePlanner.Reached(after); if (!now.Contains(c) || net.Any(n => !now.Contains(n))) continue; // not connected, or it cuts something off
-                    stack.Add((card, c.x, c.y, after));
-                    if (Done(after)) { found = stack.ToList(); return true; }
-                    if (rest > 1 && Search(after, rest - 1, now.Where(n => !net.Contains(n)).ToHashSet())) return true;
-                    stack.RemoveAt(stack.Count - 1);
+                    bool atziri = AtziriOpen(after), chamber = ChamberOpen(after);
+                    if (strict && chamber && !atziri) continue; // the chamber destabilises once accessible: open it last if possible
+                    used[i] = true;
+                    stack.Add(new TemplePlanner.Move { Card = card, X = c.x, Y = c.y, Delta = 1, Why = "closes the road to Atziri and the Royal Access Chamber" });
+                    if (atziri && chamber || rest > 1 && Search(after, rest - 1, strict, failed)) return true;
+                    stack.RemoveAt(stack.Count - 1); used[i] = false;
                 }
             }
+            if (nodes <= MaxNodes) failed[key] = rest;
             return false;
         }
 
-        var start = TemplePlanner.Reached(b);
-        for (int len = 1; len <= Math.Min(left.Count, 8) && found == null && nodes <= MaxNodes; len++) { stack.Clear(); Search(b, len, start); }
-        if (found == null) return false;
-        foreach (var s in found)
+        foreach (var strict in new[] { true, false })
         {
-            moves.Add(new TemplePlanner.Move { Card = s.card, X = s.x, Y = s.y, Delta = 1, Why = $"closes the road to {(atziri ? "Atziri" : "the Royal Access Chamber")}" });
-            left.Remove(s.card);
+            nodes = 0; var failed = new Dictionary<string, int>();
+            for (int len = 1; len <= Math.Min(usable.Count, 10) && nodes <= MaxNodes; len++)
+                if (Search(board, len, strict, failed)) return stack;
         }
-        Array.Copy(found[^1].after, b, b.Length); return true;
+        return null;
+    }
+
+    // a Path card needs one of its own doors on a Path or the Entrance (rule from PathShape.cs); rooms follow the planner's rules
+    private static bool Fits(string[,] b, TemplePlanner.Card card, int x, int y) =>
+        card.Room == "Path"
+            ? Bits.Any(d => (card.PathDoors & d.bit) != 0 && In(x + d.dx, y + d.dy) && TemplePlanner.IsPath(b[x + d.dx, y + d.dy]))
+            : TemplePlanner.CanPlace(b, card.Room, x, y, null) && !(card.Room == "ViperSpymaster" && TemplePlanner.SpyWasted(b));
+
+    // fewest empty cells still to fill on the way to either goal (never more than the real number), to cut hopeless branches early
+    private static int Need(string[,] b, Func<int, int, bool> blocked)
+    {
+        var dist = new int[9, 9]; var q = new LinkedList<(int x, int y)>();
+        for (int x = 0; x < 9; x++) for (int y = 0; y < 9; y++) dist[x, y] = 99;
+        foreach (var n in TemplePlanner.Reached(b)) { dist[n.Item1, n.Item2] = 0; q.AddLast((n.Item1, n.Item2)); }
+        while (q.Count > 0)
+        {
+            var c = q.First.Value; q.RemoveFirst();
+            foreach (var d in D)
+            {
+                int x = c.x + d.x, y = c.y + d.y; if (!In(x, y) || b[x, y] == null && blocked(x, y)) continue;
+                int w = b[x, y] == null ? 1 : 0, nd = dist[c.x, c.y] + w; if (nd >= dist[x, y]) continue;
+                dist[x, y] = nd; if (w == 0) q.AddFirst((x, y)); else q.AddLast((x, y));
+            }
+        }
+        int door = AtziriOpen(b) ? 0 : dist[Door.x, Door.y], side = 0;
+        if (!ChamberOpen(b))
+        {
+            var c = Chamber(b).Value;
+            side = D.Where(d => In(c.x + d.x, c.y + d.y)).Min(d => dist[c.x + d.x, c.y + d.y]);
+        }
+        return Math.Max(door, side);
     }
 }
