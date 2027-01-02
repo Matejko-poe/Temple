@@ -158,7 +158,7 @@ public unsafe partial class Temple
         foreach (var tg in _targets)
         {
             var tr = CellRect(grid, tg.x, tg.y);
-            if (tr == null && tg.x == AtziriX) { var b = CellRect(grid, 8, tg.y); if (b != null) tr = new RectangleF(b.Value.X + 104, b.Value.Y - 89, b.Value.Width, b.Value.Height); } // marker beyond the grid
+            if (tr == null && tg.x == AtziriX) { var b = CellRect(grid, 8, tg.y); var a = CellRect(grid, 7, tg.y); if (a != null && b != null) tr = new RectangleF(2 * b.Value.X - a.Value.X, 2 * b.Value.Y - a.Value.Y, b.Value.Width, b.Value.Height); } // marker beyond the grid
             if (tr == null) continue;
             var r = tr.Value; DiaFill(r, 1, Red, 40, Red, 4); Tag(Ctr(r) + new Vector2(0, -26 * _s), $"TARGET: {tg.name}", Red, Dark, 17f);
         }
